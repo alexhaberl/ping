@@ -4,7 +4,6 @@ Focus:
 - F002 CI with fmt, clippy, tests, Linux cross builds and ldd check
 
 Next:
-- F006 Scheduler with epochs and a Clock trait
 - F007 Linux backend for echo with ping sockets and ppoll
 - F008 Resolver pool with cache
 - F009 Engine loop, commands and snapshot publish
