@@ -522,7 +522,7 @@ Rules:
 ```
 
 - Top panel: it is always visible. It has three rows:
-  1. The add field, Add, Add hosts..., and at the right end Pause all, Resume all, and Settings....
+  1. The add field, Add, Add hosts..., and at the right end Remove DOWN hosts (*n*), Pause all, Resume all, and Settings....
   2. The summary bar.
   3. The filter field with a magnifier and a clear button (×) in the field, the toggle button Freeze order, and at the right end the counts of shown and selected hosts.
 - Each button of the top panel has a tooltip.
@@ -605,14 +605,17 @@ Sparkline: draw the 30 values of `spark` with the painter as vertical bars, the 
 - `ui.spark_scale_ms` above 0 gives all hosts the same scale, for a comparison between hosts. A larger RTT is cut at the top.
 - The tooltip shows the probe under the pointer ("Probe 28 of 30: 0.42 ms" or "lost") and the scale.
 
-Context menu on a row (it acts on the selection):
+Context menu on a row:
 
-- Pause, Resume
-- Reset counters
-- Edit settings...
-- Copy target, Copy IP
-- Remove
-- Remove all *n* DOWN hosts: it acts on all hosts in the state `DOWN`, not on the selection. It is disabled when no host is `DOWN` or when the data is old. The undo bar of 6.3 follows.
+- A right click opens it at once. It does not change the selection, so the detail panel does not open.
+- On a selected row it acts on the selection. On a row that is not selected it acts on that host only.
+- Its first line names the hosts: the target, or "*n* selected hosts".
+- Items: Pause, Resume, Reset counters, Edit settings..., Copy target, Copy IP, Remove.
+- The menu has only actions for rows. Actions for many hosts are in the top panel and the Hosts menu.
+
+"Remove DOWN hosts (*n*)", in the top panel and the Hosts menu, removes all hosts in the state `DOWN`, also hosts that are not selected or not shown.
+It is disabled when no host is `DOWN` or when the data is old. The undo bar of 6.3 follows.
+"Remove all *n* hosts" is only in the Hosts menu, because it removes everything.
 
 Keys:
 

@@ -14,7 +14,7 @@ use pingtool_core::{
 
 use crate::dialogs::{self, AddDialog, EditDialog, SettingsDialog, StartErrorAction};
 use crate::semantics;
-use crate::table::{Column, RowAction, Table};
+use crate::table::{Column, MenuTarget, RowAction, Table};
 use crate::theme;
 
 /// Number of frame times that the debug overlay keeps.
@@ -503,8 +503,10 @@ impl App {
                     self.table.selection.first(&self.table.view.ids),
                 ));
             }
-            if let Some(action) = output.action {
-                self.act(ui.ctx(), action);
+            match output.action {
+                Some((action, MenuTarget::Selection)) => self.act(ui.ctx(), action),
+                Some((action, MenuTarget::Host(id))) => self.act_on(ui.ctx(), vec![id], action),
+                None => {}
             }
             if output.columns_changed || output.widths_changed {
                 self.save_view();
@@ -642,6 +644,10 @@ impl App {
                         self.send(Command::ResumeAll);
                     }
                     ui.separator();
+                    let stale = self.engine_stale();
+                    if self.remove_down_button(ui, stale) {
+                        ui.close();
+                    }
                     let count = self.snapshot.rows.len();
                     let text = format!("Remove all {count} hosts");
                     if ui.add_enabled(count > 0, egui::Button::new(text)).clicked() {
@@ -681,7 +687,7 @@ impl App {
             self.notices(ui);
             self.undo_bar(ui);
             ui.add_space(theme::GAP_ROWS);
-            self.add_row(ui);
+            self.add_row(ui, stale);
             ui.add_space(theme::GAP_ROWS);
             crate::summary::show(
                 ui,
@@ -695,7 +701,7 @@ impl App {
     }
 
     /// The add field and the buttons for all hosts.
-    fn add_row(&mut self, ui: &mut Ui) {
+    fn add_row(&mut self, ui: &mut Ui, stale: bool) {
         ui.horizontal(|ui| {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.add_text)
@@ -748,6 +754,8 @@ impl App {
                 {
                     self.pause_all();
                 }
+                ui.separator();
+                self.remove_down_button(ui, stale);
             });
         });
     }
@@ -1121,6 +1129,29 @@ impl App {
         });
     }
 
+    /// Draws the button "Remove DOWN hosts (n)". It is disabled when no host is `DOWN`, or
+    /// when the data is old, so that it never removes hosts on a state that is not current.
+    /// Returns true if the user clicked it.
+    fn remove_down_button(&mut self, ui: &mut Ui, stale: bool) -> bool {
+        let ids = if stale { Vec::new() } else { self.down_hosts() };
+        let text = format!("Remove DOWN hosts ({})", ids.len());
+        let clicked = ui
+            .add_enabled(!ids.is_empty(), egui::Button::new(text))
+            .on_hover_text(
+                "Remove every host in the state DOWN, also hosts that are not selected or not shown. Undo is available for 10 s.",
+            )
+            .on_disabled_hover_text(if stale {
+                "The data is old. The DOWN state is not current."
+            } else {
+                "No host is DOWN."
+            })
+            .clicked();
+        if clicked {
+            self.remove(&ids);
+        }
+        clicked
+    }
+
     /// Returns the hosts in the state `DOWN`, in the order of the snapshot. A host that the
     /// user paused in this frame is not `DOWN` any more.
     fn down_hosts(&self) -> Vec<HostId> {
@@ -1143,11 +1174,6 @@ impl App {
 
     /// Does an action of the context menu for the selected hosts.
     fn act(&mut self, ctx: &egui::Context, action: RowAction) {
-        if action == RowAction::RemoveDown {
-            let ids = self.down_hosts();
-            self.remove(&ids);
-            return;
-        }
         let ids = self.table.selected_in_order();
         self.act_on(ctx, ids, action);
     }
@@ -1185,10 +1211,6 @@ impl App {
                 ctx.copy_text(text.join("\n"));
             }
             RowAction::Remove => self.remove(&ids),
-            RowAction::RemoveDown => {
-                let ids = self.down_hosts();
-                self.remove(&ids);
-            }
         }
     }
 
@@ -1570,7 +1592,13 @@ mod tests {
             .id;
         app.table.selection.ids = HashSet::from([paused]);
 
-        app.act(&ctx, RowAction::RemoveDown);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(!app.remove_down_button(ui, true));
+        });
+        output.textures_delta.clear();
+        assert!(app.undo.is_none(), "old data removes nothing");
+        let ids = app.down_hosts();
+        app.remove(&ids);
         assert_eq!(app.undo.as_ref().unwrap().hosts.len(), 2);
         wait_for(&mut app, |s| s.rows.len() == 1);
         assert_eq!(app.snapshot.rows[0].id, paused);

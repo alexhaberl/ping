@@ -725,8 +725,15 @@ pub enum RowAction {
     CopyIp,
     /// Remove the hosts.
     Remove,
-    /// Remove all hosts in the state `DOWN`, also those that are not selected.
-    RemoveDown,
+}
+
+/// The hosts that an action of the row menu acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuTarget {
+    /// The selected hosts. The user right-clicked a selected row.
+    Selection,
+    /// One host. The user right-clicked a row that is not selected. The selection stays.
+    Host(HostId),
 }
 
 /// What happened in one frame of the table.
@@ -734,8 +741,8 @@ pub enum RowAction {
 pub struct TableOutput {
     /// The selection changed.
     pub selection_changed: bool,
-    /// The user selected an action in the context menu.
-    pub action: Option<RowAction>,
+    /// The user selected an action in the context menu, and the hosts it acts on.
+    pub action: Option<(RowAction, MenuTarget)>,
     /// The user changed the visible columns or their order.
     pub columns_changed: bool,
     /// The user changed a column width, or fitted a column.
@@ -1010,14 +1017,8 @@ impl Table {
         let mut clicked_header = None;
         let mut pending_columns: Option<Vec<Column>> = None;
         let mut clicked_row = None;
-        let mut right_clicked = None;
         let mut action = None;
         let selected_count = self.selection.ids.len();
-        let down = if stale {
-            0
-        } else {
-            snapshot.counts[State::Down.index()] as usize
-        };
         let Self {
             columns,
             view,
@@ -1101,14 +1102,22 @@ impl Table {
                     if response.clicked() {
                         clicked_row = Some(row.id);
                     }
-                    if response.secondary_clicked() && !selected {
-                        right_clicked = Some(row.id);
-                    }
-                    // A right click on a row that is not selected selects only that row.
-                    let count = if selected { selected_count } else { 1 };
+                    // A right click opens the menu at once. On a selected row, the menu acts on
+                    // the selection. On another row, it acts on that host only, and the
+                    // selection stays.
+                    let (target, title) = if selected && selected_count > 1 {
+                        (
+                            MenuTarget::Selection,
+                            format!("{selected_count} selected hosts"),
+                        )
+                    } else if selected {
+                        (MenuTarget::Selection, row.target.to_string())
+                    } else {
+                        (MenuTarget::Host(row.id), row.target.to_string())
+                    };
                     response.context_menu(|ui| {
-                        if let Some(chosen) = context_menu(ui, count, down) {
-                            action = Some(chosen);
+                        if let Some(chosen) = context_menu(ui, &title) {
+                            action = Some((chosen, target));
                             ui.close();
                         }
                     });
@@ -1120,10 +1129,6 @@ impl Table {
         }
         if let Some(id) = clicked_row {
             self.selection.click(id, modifiers, &self.view.ids);
-            changed = true;
-        }
-        if let Some(id) = right_clicked {
-            self.selection.click(id, Modifiers::NONE, &self.view.ids);
             changed = true;
         }
         let mut widths_changed = false;
@@ -1316,42 +1321,26 @@ impl Table {
     }
 }
 
-/// Shows the items of the context menu for `count` hosts. Returns the selected action.
-///
-/// `down` is the number of hosts in the state `DOWN`. With old data it is 0, so that the
-/// menu does not remove hosts on a state that is not current.
-fn context_menu(ui: &mut Ui, count: usize, down: usize) -> Option<RowAction> {
-    let hosts = if count == 1 {
-        "1 host".to_owned()
-    } else {
-        format!("{count} hosts")
-    };
+/// Shows the context menu of a row. `title` names the hosts that the menu acts on: one
+/// target, or "3 selected hosts". Returns the selected action.
+fn context_menu(ui: &mut Ui, title: &str) -> Option<RowAction> {
+    ui.label(egui::RichText::new(title).strong());
+    ui.separator();
     let mut chosen = None;
-    let mut item = |ui: &mut Ui, text: String, action| {
+    let mut item = |ui: &mut Ui, text: &str, action| {
         if ui.button(text).clicked() {
             chosen = Some(action);
         }
     };
-    item(ui, format!("Pause {hosts}"), RowAction::Pause);
-    item(ui, format!("Resume {hosts}"), RowAction::Resume);
-    item(ui, format!("Reset counters of {hosts}"), RowAction::Reset);
-    item(ui, "Edit settings...".to_owned(), RowAction::Edit);
+    item(ui, "Pause", RowAction::Pause);
+    item(ui, "Resume", RowAction::Resume);
+    item(ui, "Reset counters", RowAction::Reset);
+    item(ui, "Edit settings...", RowAction::Edit);
     ui.separator();
-    item(ui, "Copy target".to_owned(), RowAction::CopyTarget);
-    item(ui, "Copy IP".to_owned(), RowAction::CopyIp);
+    item(ui, "Copy target", RowAction::CopyTarget);
+    item(ui, "Copy IP", RowAction::CopyIp);
     ui.separator();
-    item(ui, format!("Remove {hosts}"), RowAction::Remove);
-    let text = match down {
-        1 => "Remove the 1 DOWN host".to_owned(),
-        n => format!("Remove all {n} DOWN hosts"),
-    };
-    if ui
-        .add_enabled(down > 0, egui::Button::new(text))
-        .on_hover_text("Removes every host in the state DOWN, also hosts that are not selected or not shown. Undo is available for 10 s.")
-        .clicked()
-    {
-        chosen = Some(RowAction::RemoveDown);
-    }
+    item(ui, "Remove", RowAction::Remove);
     chosen
 }
 
@@ -2322,6 +2311,41 @@ mod tests {
         assert_eq!(spark_scale(u32::MAX), u32::MAX);
         // New probes in the same step keep the scale.
         assert_eq!(spark_scale(1_100), spark_scale(1_900));
+    }
+
+    #[test]
+    fn a_right_click_opens_the_menu_at_once_and_keeps_the_selection() {
+        let rows: Vec<_> = (1..=5u64).map(|i| row(i, &format!("10.0.0.{i}"))).collect();
+        let snap = snapshot(1, rows);
+        let mut table = Table::new(&[]);
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    table.show(ui, &snap, &StateSettings::default(), false, &HashSet::new());
+                });
+            });
+            output.textures_delta.clear();
+            format!("{:?}", output.shapes)
+        };
+        frame(vec![]);
+        let pos = egui::pos2(60.0, 75.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        let shapes = frame(vec![]);
+        assert!(shapes.contains("Reset counters"), "the menu is open");
+        assert!(table.selection.ids.is_empty(), "the selection stays");
     }
 
     #[test]

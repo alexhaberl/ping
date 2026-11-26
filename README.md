@@ -73,7 +73,7 @@ The window has these parts, from the top:
 
 1. The menu: File, View, Hosts, Help.
 2. The alert area. It shows "Engine not updating" when the data is old, problems with the files, and the bar "Removed n hosts" with Undo.
-3. The add field. Type a target and press Enter, or click **Add hosts...** for many targets. **Pause all**, **Resume all**, and **Settings...** are at the right end of this row.
+3. The add field. Type a target and press Enter, or click **Add hosts...** for many targets. **Remove DOWN hosts (n)**, **Pause all**, **Resume all**, and **Settings...** are at the right end of this row.
 4. The summary bar: the number of hosts in each state. Click a state to show only the hosts in that state. Click it again to show all hosts.
 5. The filter field: text that the target, the label, the IP, or the reverse name must contain. The × in the field clears it. **Freeze order** keeps the order of the rows until you click it again. The counts of shown and selected hosts are at the right.
 6. The host table, with the detail panel at the right. The detail panel shows only when a host is selected. **Pin** in the panel, or **View > Keep the detail panel open**, keeps it open. **Close** clears the selection.
@@ -83,7 +83,8 @@ The window has these parts, from the top:
 To work with hosts:
 
 - Click a row to select it. Ctrl-click adds a row. Shift-click selects a range.
-- Right-click a row for Pause, Resume, Reset counters, Edit settings, Copy target, Copy IP, Remove, and "Remove all n DOWN hosts". The last one removes every `DOWN` host, also those that are not selected. Undo is available for 10 s.
+- Right-click a row for Pause, Resume, Reset counters, Edit settings, Copy target, Copy IP, and Remove. The menu opens at once and does not change the selection. On a selected row it acts on all selected hosts. On another row it acts on that host only. The first line of the menu names the hosts.
+- **Remove DOWN hosts (n)** in the top bar and in the Hosts menu removes every `DOWN` host, also hosts that are not selected. Undo is available for 10 s.
 - Click a column header to sort. Click it again to change the direction.
 - A `DOWN` row has a red background, and its loss is red. A `DEGRADED` row shows the value at or above its threshold in amber. A row that changes its state is highlighted for 2 s.
 - Right-click a column header, or select **View > Columns**, to show, hide, or move columns.
