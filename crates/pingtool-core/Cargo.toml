@@ -10,9 +10,11 @@ publish.workspace = true
 # Each feature adds the dependencies that it uses.
 # The versions are in the workspace manifest.
 [dependencies]
+arc-swap.workspace = true
 crossbeam-channel.workspace = true
 dns-lookup.workspace = true
 ipnet.workspace = true
+rand.workspace = true
 serde.workspace = true
 socket2.workspace = true
 thiserror.workspace = true

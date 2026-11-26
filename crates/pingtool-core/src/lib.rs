@@ -5,6 +5,7 @@
 pub mod backend;
 pub mod clock;
 pub mod config;
+pub mod engine;
 pub mod events;
 pub mod hostfile;
 pub mod model;
@@ -15,3 +16,10 @@ pub mod snapshot;
 pub mod state;
 pub mod stats;
 pub mod target;
+
+pub use backend::{BackendInfo, SocketMode, StartError};
+pub use engine::{Command, Engine};
+pub use events::Event;
+pub use model::{Family, HostConfig, HostConfigWithoutId, HostId, HostPatch, Settings};
+pub use snapshot::{DetailSnapshot, Diag, RowSnapshot, Snapshot};
+pub use state::State;

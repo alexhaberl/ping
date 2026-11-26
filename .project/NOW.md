@@ -4,7 +4,6 @@ Focus:
 - F002 CI with fmt, clippy, tests, Linux cross builds and ldd check
 
 Next:
-- F009 Engine loop, commands and snapshot publish
 - F010 CLI run and bench, loopback test
 - F011 State registry with shapes and colors
 - F012 App shell with layout, status bar, stale banner and privilege dialog
