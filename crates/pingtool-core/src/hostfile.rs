@@ -85,6 +85,138 @@ pub struct Parsed {
     /// Number of hosts that were skipped because the same target with the same settings
     /// was in the list before.
     pub duplicates: usize,
+    /// The text was a target list of the old Windows tool "Ping Tool".
+    pub legacy: bool,
+}
+
+/// The start of the title of a target list of the old Windows tool "Ping Tool", for example
+/// "* Ping Tool Targetlist of 22.10.2024 *".
+const LEGACY_TITLE: &str = "* ping tool targetlist";
+
+/// Number of lines at the start of a text in which the title of a legacy list can be.
+const LEGACY_TITLE_LINES: usize = 5;
+
+/// Reports whether `text` is a target list of the old Windows tool "Ping Tool": one of
+/// the first lines that are not empty starts with "* Ping Tool Targetlist", without regard
+/// to case.
+pub fn is_legacy_target_list(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(LEGACY_TITLE_LINES)
+        .any(|l| l.to_ascii_lowercase().starts_with(LEGACY_TITLE))
+}
+
+/// Returns the text of a file for an import.
+///
+/// Old Windows tools write UTF-16 with a byte order mark, or a code page such as
+/// Windows-1252. UTF-8 (with or without a byte order mark) stays as it is. UTF-16 is
+/// decoded by its byte order mark. Other bytes are read as Latin-1, so that each byte gives
+/// one character and the IPv4 addresses survive.
+pub fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], le: bool| -> String {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| {
+                if le {
+                    u16::from_le_bytes([c[0], c[1]])
+                } else {
+                    u16::from_be_bytes([c[0], c[1]])
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+        },
+    }
+}
+
+/// Returns the first IPv4 address in `line`.
+///
+/// It finds the same addresses as the regular expression `\b\d{1,3}(\.\d{1,3}){3}\b`,
+/// with each number from 0 to 255. A run of digits and dots that touches a letter or a
+/// digit is not an address.
+pub fn first_ipv4(line: &str) -> Option<std::net::Ipv4Addr> {
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        if !bytes[start].is_ascii_digit() {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+            end += 1;
+        }
+        // A dot at the end is the end of a sentence or a list number, not of the address.
+        let mut run_end = end;
+        while run_end > start && bytes[run_end - 1] == b'.' {
+            run_end -= 1;
+        }
+        let before = start.checked_sub(1).map(|i| bytes[i]);
+        let after = bytes.get(run_end).copied().filter(|_| run_end == end);
+        let bounded = !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'.')
+            && !after.is_some_and(|b| b.is_ascii_alphanumeric());
+        let run = &line[start..run_end];
+        if bounded
+            && run.split('.').count() == 4
+            && run.split('.').all(|part| (1..=3).contains(&part.len()))
+            && let Ok(addr) = run.parse()
+        {
+            return Some(addr);
+        }
+        start = end;
+    }
+    None
+}
+
+/// Parses a target list of the old Windows tool "Ping Tool":
+///
+/// ```text
+/// * Ping Tool Targetlist of 22.10.2024 *
+/// 1. 192.0.2.10 (gw.example.net)
+/// 2. 192.0.2.11
+/// ```
+///
+/// Each line gives its first IPv4 address. The list number, the name in parentheses, and
+/// all other text are ignored. Lines that start with "*" are the title. A line with text
+/// but without an IPv4 address is an error with its line number.
+fn parse_legacy(text: &str, defaults: &HostDefaults) -> Parsed {
+    let mut parsed = Parsed {
+        legacy: true,
+        ..Parsed::default()
+    };
+    let mut seen = HashSet::new();
+    for (index, text) in text.lines().enumerate() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.starts_with('*') {
+            continue;
+        }
+        match first_ipv4(trimmed) {
+            Some(addr) => {
+                let host = HostConfigWithoutId::new(&addr.to_string(), defaults);
+                if seen.insert(host.clone()) {
+                    parsed.hosts.push(host);
+                } else {
+                    parsed.duplicates += 1;
+                }
+            }
+            None => parsed.errors.push(LineError {
+                line: index as u64 + 1,
+                message: "The line has no IPv4 address.".to_owned(),
+            }),
+        }
+    }
+    parsed
 }
 
 /// Parses the text of a host list. An empty field gets its value from `defaults`.
@@ -145,6 +277,9 @@ pub fn parse(text: &str, defaults: &HostDefaults) -> Parsed {
 
 /// Parses a host list for an import into a list that has the hosts `existing` already.
 ///
+/// The text can also be a target list of the old Windows tool "Ping Tool". Then only the
+/// IPv4 addresses are imported, see [`parse_legacy`]. Only the import reads this format.
+///
 /// A host that is in `existing` with the same settings counts as a duplicate and is not in
 /// the result.
 pub fn parse_for_import(
@@ -152,7 +287,11 @@ pub fn parse_for_import(
     defaults: &HostDefaults,
     existing: &[HostConfigWithoutId],
 ) -> Parsed {
-    let mut parsed = parse(text, defaults);
+    let mut parsed = if is_legacy_target_list(text) {
+        parse_legacy(text, defaults)
+    } else {
+        parse(text, defaults)
+    };
     let present: HashSet<&HostConfigWithoutId> = existing.iter().collect();
     let before = parsed.hosts.len();
     parsed.hosts.retain(|host| !present.contains(host));
@@ -441,6 +580,79 @@ fw01.cyberdyne.example,core firewall
         assert_eq!(parsed.duplicates, 2);
         assert_eq!(parsed.errors.len(), 1);
         assert_eq!(parsed.errors[0].line, 5);
+    }
+
+    const LEGACY: &str = "\
+**************************************\r
+\r
+* Ping Tool Targetlist of 22.10.2024 *\r
+\r
+**************************************\r
+\r
+\r
+\r
+1. 192.0.2.40 (core-lo0.example.net)\r
+\r
+2. 198.51.100.250 (gw.36.vlan.example.net)\r
+\r
+10. 203.0.113.7\r
+\r
+11. 192.0.2.40\r
+\r
+12. sw01.example.net\r
+";
+
+    #[test]
+    fn legacy_target_list_gives_the_ipv4_addresses() {
+        assert!(is_legacy_target_list(LEGACY));
+        assert!(!is_legacy_target_list("target,label\n192.0.2.1,x\n"));
+        let parsed = parse_for_import(LEGACY, &HostDefaults::default(), &[]);
+        assert!(parsed.legacy);
+        let targets: Vec<&str> = parsed.hosts.iter().map(|h| h.target.as_ref()).collect();
+        assert_eq!(targets, ["192.0.2.40", "198.51.100.250", "203.0.113.7"]);
+        assert!(parsed.hosts.iter().all(|h| h.label.is_none()));
+        assert_eq!(parsed.duplicates, 1);
+        assert_eq!(parsed.errors.len(), 1);
+        assert_eq!(parsed.errors[0].line, 17);
+        // The plain parser does not read this format. Only the import does.
+        assert!(!parse(LEGACY, &HostDefaults::default()).legacy);
+    }
+
+    #[test]
+    fn decode_text_reads_utf16_utf8_and_code_pages() {
+        let text = "* Ping Tool Targetlist *\r\n1. 192.0.2.1 (\u{e4}.example.net)\r\n";
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(decode_text(&le), text);
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_text(&be), text);
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend(text.as_bytes());
+        assert_eq!(decode_text(&bom), text);
+        assert_eq!(decode_text(text.as_bytes()), text);
+        // Windows-1252: 0xE4 is "\u{e4}".
+        let cp1252 = b"1. 192.0.2.1 (\xe4.example.net)";
+        assert_eq!(decode_text(cp1252), "1. 192.0.2.1 (\u{e4}.example.net)");
+        let parsed = parse_for_import(&decode_text(&le), &HostDefaults::default(), &[]);
+        assert_eq!(parsed.hosts.len(), 1);
+    }
+
+    #[test]
+    fn first_ipv4_works_like_the_regular_expression() {
+        let ip = |s: &str| first_ipv4(s).map(|a| a.to_string());
+        assert_eq!(
+            ip("1. 10.21.4.40 (a.example.net)"),
+            Some("10.21.4.40".into())
+        );
+        assert_eq!(ip("10. 10.217.222.250"), Some("10.217.222.250".into()));
+        assert_eq!(ip("end 192.0.2.1."), Some("192.0.2.1".into()));
+        assert_eq!(ip("x 300.1.1.1 y 192.0.2.9"), Some("192.0.2.9".into()));
+        assert_eq!(ip("gw10.1.2.3"), None);
+        assert_eq!(ip("1.2.3.4.5"), None);
+        assert_eq!(ip("1234.1.1.1"), None);
+        assert_eq!(ip("22.10.2024"), None);
+        assert_eq!(ip("no address"), None);
     }
 
     #[test]

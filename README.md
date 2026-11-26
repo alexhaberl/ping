@@ -269,6 +269,7 @@ An IPv6 prefix must be `/112` or longer.
 pingtool reports each line with an error and its line number, and uses the other lines.
 
 Select **File > Import hosts...** to add the hosts of a file.
+The import also reads the target list of the old Windows tool "Ping Tool" (title "* Ping Tool Targetlist of ..."). From such a file it takes the IPv4 address of each line and ignores the list numbers and the names in parentheses. UTF-16 and Windows code page files work.
 The file picker of pingtool opens. Double-click a folder to open it, and a file to import it. Up, Down, Enter, and Backspace also work.
 **System dialog...** in the picker opens the file dialog of your desktop instead, for example for bookmarks and network folders.
 The import skips each host that exists with the same settings.

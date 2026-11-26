@@ -922,8 +922,8 @@ impl App {
     /// Adds the hosts of the file at `path`. Hosts that exist with the same settings are
     /// skipped. The import dialog shows the result.
     fn import(&mut self, path: &std::path::Path) {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+        let text = match std::fs::read(path) {
+            Ok(bytes) => pingtool_core::hostfile::decode_text(&bytes),
             Err(err) => {
                 self.notices
                     .push(format!("The import of {} failed: {err}", path.display()));
@@ -965,6 +965,11 @@ impl App {
             ui.heading("Import");
             ui.label(report.path.display().to_string());
             let parsed = &report.parsed;
+            if parsed.legacy {
+                ui.label(
+                    "Target list of the old Ping Tool: only the IPv4 address of each line was read.",
+                );
+            }
             ui.label(format!(
                 "{} hosts added, {} duplicate targets skipped, {} lines with an error",
                 parsed.hosts.len(),

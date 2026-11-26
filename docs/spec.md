@@ -728,6 +728,15 @@ fw01.cyberdyne.example,core firewall
 - The importer skips a duplicate target with the same settings. The add dialog shows the count of skipped lines.
 - The importer reports a line with an error and its line number. It imports the other lines.
 
+Import only: the target list of the old Windows tool "Ping Tool".
+
+- The import detects it by its title: one of the first 5 lines that are not empty starts with "* Ping Tool Targetlist" (any case).
+- Each line gives its first IPv4 address, as the regular expression `\b\d{1,3}(\.\d{1,3}){3}\b` with each number from 0 to 255 finds it. The list number, the name in parentheses, and all other text are ignored. The hosts get the defaults.
+- Lines that start with "*" are the title. A line with text but without an IPv4 address is an error with its line number.
+- The import report says that the file was such a list.
+
+The import reads UTF-8 (with or without a byte order mark), UTF-16 with a byte order mark, and other bytes as Latin-1 (Windows-1252 for the addresses).
+
 ### 8.4 CLI
 
 ```
