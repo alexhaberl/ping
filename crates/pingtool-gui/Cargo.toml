@@ -1,0 +1,33 @@
+[package]
+name = "pingtool-gui"
+description = "GUI of pingtool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pingtool"
+path = "src/main.rs"
+
+# The renderer follows the target: glow on Linux, wgpu on Windows.
+# A feature selects the other renderer.
+[features]
+glow = ["eframe/glow"]
+wgpu = ["eframe/wgpu"]
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { workspace = true, features = ["glow"] }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { workspace = true, features = ["wgpu"] }
+
+[lints]
+workspace = true
