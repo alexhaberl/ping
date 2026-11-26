@@ -212,6 +212,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.state.down_after = 5;
         settings.defaults.family = Family::V6;
+        settings.ui.theme = crate::model::ThemeMode::Dark;
+        settings.ui.density = crate::model::Density::Compact;
         save_settings(&paths.settings(), &settings).unwrap();
         assert_eq!(load_settings(&paths.settings()).unwrap(), settings);
     }

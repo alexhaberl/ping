@@ -1,9 +1,11 @@
 //! Dialogs: add hosts, edit hosts, settings, privilege error.
 
 use egui::{DragValue, Id, Modal, RichText, Ui};
-use pingtool_core::model::ResolveMode;
+use pingtool_core::model::{Density, ResolveMode, ThemeMode};
 use pingtool_core::model::{HostDefaults, INTERVAL_MS, PAYLOAD_LEN_MAX, TIMEOUT_MS, TTL_MIN};
 use pingtool_core::{Family, HostConfigWithoutId, Settings, StartError, hostfile};
+
+use crate::theme;
 
 /// The dialog "Add hosts": several targets, one for each line, with common settings.
 #[derive(Debug)]
@@ -898,6 +900,30 @@ impl SettingsDialog {
                                 &mut base.resolve.unresolved_counts_as_lost,
                                 "Count as a lost probe",
                             );
+                            ui.end_row();
+                            ui.label("Theme");
+                            ui.horizontal(|ui| {
+                                for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+                                    ui.radio_value(
+                                        &mut base.ui.theme,
+                                        mode,
+                                        theme::theme_text(mode),
+                                    );
+                                }
+                            });
+                            ui.end_row();
+                            ui.label("Row density");
+                            ui.horizontal(|ui| {
+                                for density in
+                                    [Density::Compact, Density::Normal, Density::Comfortable]
+                                {
+                                    ui.radio_value(
+                                        &mut base.ui.density,
+                                        density,
+                                        theme::density_text(density),
+                                    );
+                                }
+                            });
                             ui.end_row();
                             ui.label("Events file");
                             ui.checkbox(&mut base.log.csv, "Write events-YYYY-MM-DD.csv");

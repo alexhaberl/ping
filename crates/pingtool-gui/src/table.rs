@@ -662,6 +662,8 @@ pub struct Table {
     pub selection: Selection,
     /// The visible columns, in their order.
     pub columns: Vec<Column>,
+    /// Row height setting.
+    pub density: pingtool_core::model::Density,
     seq_of_selection_check: u64,
     buf: String,
 }
@@ -676,6 +678,7 @@ impl Table {
             view: View::default(),
             selection: Selection::default(),
             columns: columns_from_keys(column_keys),
+            density: pingtool_core::model::Density::Normal,
             seq_of_selection_check: 0,
             buf: String::with_capacity(64),
         }
@@ -730,7 +733,7 @@ impl Table {
         }
 
         let text_height = ui.text_style_height(&egui::TextStyle::Body);
-        let row_height = text_height + 6.0;
+        let row_height = crate::theme::row_height(self.density, text_height);
         let dark = ui.visuals().dark_mode;
         let now = SystemTime::now();
 

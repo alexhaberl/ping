@@ -187,6 +187,8 @@ A key that is missing in the file has its default value.
 | `ui.publish_ms` | 250 | Update interval of the window, 50 to 5000 |
 | `ui.columns` | see below | Visible columns, in their order |
 | `ui.zoom` | 1.0 | Zoom of the window, 0.5 to 3.0 |
+| `ui.theme` | `"system"` | `"system"`, `"light"`, or `"dark"`. View > Theme also sets it |
+| `ui.density` | `"normal"` | Row height of the table: `"compact"` 20, `"normal"` 23, `"comfortable"` 27 points |
 | `log.csv` | true | Write the state changes to the events files |
 
 The column keys are:

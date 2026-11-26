@@ -15,6 +15,7 @@ use pingtool_core::{
 use crate::dialogs::{self, AddDialog, EditDialog, SettingsDialog, StartErrorAction};
 use crate::semantics;
 use crate::table::{Column, RowAction, Table};
+use crate::theme;
 
 /// Number of frame times that the debug overlay keeps.
 const FRAME_HISTORY: usize = 120;
@@ -29,7 +30,8 @@ pub fn icon() -> egui::IconData {
             let r = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
             let on = r <= 8.0 || (20.0..=27.0).contains(&r);
             let alpha = if on { 255 } else { 0 };
-            rgba.extend_from_slice(&[0x25, 0x63, 0xEB, alpha]);
+            let [r, g, b] = theme::ICON;
+            rgba.extend_from_slice(&[r, g, b, alpha]);
         }
     }
     egui::IconData {
@@ -187,6 +189,8 @@ pub struct App {
     settings_broken: bool,
     /// The zoom factor that the app gave to egui last.
     applied_zoom: f32,
+    /// The theme that the app gave to egui last.
+    applied_theme: pingtool_core::model::ThemeMode,
     /// The file dialog thread sends the selected file through this channel.
     picked: (
         std::sync::mpsc::Sender<Picked>,
@@ -225,6 +229,7 @@ impl App {
         app.settings_broken = settings_broken;
         // The saved zoom applies from the first frame, without a write of the settings.
         cc.egui_ctx.set_zoom_factor(app.settings.ui.zoom);
+        theme::apply(&cc.egui_ctx, app.settings.ui.theme);
         app.notices = notices;
         app.quit_after = quit_after.map(Duration::from_secs_f64);
         if let Some(column) = sort {
@@ -247,6 +252,7 @@ impl App {
     fn without_engine(settings: Settings) -> Self {
         let table = Table::new(&settings.ui.columns);
         let zoom = settings.ui.zoom;
+        let applied_theme = settings.ui.theme;
         Self {
             engine: None,
             start_error: None,
@@ -278,6 +284,7 @@ impl App {
             settings_file: None,
             settings_broken: false,
             applied_zoom: zoom,
+            applied_theme,
             picked: std::sync::mpsc::channel(),
             picking: false,
             import_report: None,
@@ -321,6 +328,12 @@ impl App {
         let stale = self.engine_stale();
         self.save_when_due(ui.ctx());
         self.zoom(ui.ctx());
+        if self.settings.ui.theme != self.applied_theme {
+            // The settings dialog or the View menu changed the theme.
+            theme::apply(ui.ctx(), self.settings.ui.theme);
+            self.applied_theme = self.settings.ui.theme;
+        }
+        self.table.density = self.settings.ui.density;
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             self.focus_filter = true;
         }
@@ -478,6 +491,7 @@ impl App {
                     })
                     .response
                     .on_hover_text("Ctrl+plus, Ctrl+minus, and Ctrl+0 also change the zoom.");
+                    self.theme_menu(ui);
                     ui.separator();
                     ui.checkbox(&mut self.show_detail, "Detail panel");
                     ui.checkbox(&mut self.show_events, "Event panel");
@@ -517,8 +531,8 @@ impl App {
                 let age = self.data_age().unwrap_or_default().as_secs_f32();
                 let color = semantics::color(State::Stale, ui.visuals().dark_mode);
                 egui::Frame::new()
-                    .stroke(egui::Stroke::new(2.0, color))
-                    .inner_margin(6.0)
+                    .stroke(egui::Stroke::new(theme::STROKE_STRONG, color))
+                    .inner_margin(theme::MARGIN_BANNER)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             semantics::state_cell(ui, State::Stale);
@@ -534,9 +548,9 @@ impl App {
             }
             self.notices(ui);
             self.undo_bar(ui);
-            ui.add_space(2.0);
+            ui.add_space(theme::GAP_ROWS);
             self.add_row(ui);
-            ui.add_space(2.0);
+            ui.add_space(theme::GAP_ROWS);
             crate::summary::show(
                 ui,
                 &self.snapshot.counts,
@@ -544,7 +558,7 @@ impl App {
                 &mut self.table.filter.state,
             );
             self.filter_row(ui);
-            ui.add_space(2.0);
+            ui.add_space(theme::GAP_ROWS);
         });
     }
 
@@ -554,7 +568,7 @@ impl App {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.add_text)
                     .hint_text("add target: name, IP, range, CIDR")
-                    .desired_width(300.0),
+                    .desired_width(theme::WIDTH_ADD),
             );
             let entered = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if response.changed() {
@@ -614,7 +628,7 @@ impl App {
         let mut clicked = false;
         egui::Frame::new()
             .fill(ui.visuals().faint_bg_color)
-            .inner_margin(4.0)
+            .inner_margin(theme::MARGIN_NOTICE)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let hosts = if count == 1 {
@@ -769,6 +783,35 @@ impl App {
         }
     }
 
+    /// The theme and density items of the View menu. A change is saved at once.
+    fn theme_menu(&mut self, ui: &mut Ui) {
+        use pingtool_core::model::{Density, ThemeMode};
+        let mut ui_settings = self.settings.ui.clone();
+        ui.horizontal(|ui| {
+            ui.label("Theme");
+            for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+                ui.radio_value(&mut ui_settings.theme, mode, theme::theme_text(mode));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Density");
+            for density in [Density::Compact, Density::Normal, Density::Comfortable] {
+                ui.radio_value(
+                    &mut ui_settings.density,
+                    density,
+                    theme::density_text(density),
+                );
+            }
+        })
+        .response
+        .on_hover_text("Row height of the table: 20, 23, or 27 points.");
+        if ui_settings != self.settings.ui {
+            let mut settings = self.settings.clone();
+            settings.ui = ui_settings;
+            self.apply_settings(settings);
+        }
+    }
+
     /// Writes the columns and the zoom to `settings.toml`.
     fn save_view(&mut self) {
         let mut settings = self.settings.clone();
@@ -869,7 +912,7 @@ impl App {
             egui::Frame::new()
                 .fill(ui.visuals().faint_bg_color)
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                .inner_margin(4.0)
+                .inner_margin(theme::MARGIN_NOTICE)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(notice);
@@ -1011,7 +1054,7 @@ impl App {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.table.filter.text)
                     .hint_text("target, label, IP, or name")
-                    .desired_width(260.0),
+                    .desired_width(theme::WIDTH_FILTER),
             );
             if self.focus_filter {
                 response.request_focus();
@@ -1609,7 +1652,8 @@ mod tests {
 
     #[test]
     fn color_of_the_icon_is_not_a_state_color() {
-        let blue = Color32::from_rgb(0x25, 0x63, 0xEB);
+        let [r, g, b] = crate::theme::ICON;
+        let blue = Color32::from_rgba_unmultiplied(r, g, b, 255);
         for state in State::ALL {
             assert_ne!(semantics::color(state, false), blue);
             assert_ne!(semantics::color(state, true), blue);

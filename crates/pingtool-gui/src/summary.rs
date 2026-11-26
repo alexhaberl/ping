@@ -3,10 +3,10 @@
 //! The bar has one item for each state at a fixed position, `DOWN` first. A click on an
 //! item filters the table to that state. A second click shows all states again.
 
-use egui::{Margin, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{RichText, Sense, Stroke, Ui, Vec2};
 use pingtool_core::State;
 
-use crate::semantics;
+use crate::{semantics, theme};
 
 /// Returns the counts that the bar shows.
 ///
@@ -47,13 +47,13 @@ pub fn show(
             let look = semantics::look(state);
             // A state without hosts is dim, but it keeps its position.
             let color = if count == 0 {
-                semantics::color(state, dark).gamma_multiply(0.35)
+                semantics::color(state, dark).gamma_multiply(theme::DIM)
             } else {
                 semantics::color(state, dark)
             };
             let active = *filter == Some(state);
             let stroke = if state == State::Down && count > 0 {
-                Stroke::new(2.0, semantics::color(State::Down, dark))
+                Stroke::new(theme::STROKE_STRONG, semantics::color(State::Down, dark))
             } else if active {
                 ui.visuals().selection.stroke
             } else {
@@ -65,13 +65,13 @@ pub fn show(
                 egui::Color32::TRANSPARENT
             };
             let frame = egui::Frame::new()
-                .inner_margin(Margin::symmetric(6, 2))
-                .corner_radius(3.0)
+                .inner_margin(theme::MARGIN_SUMMARY)
+                .corner_radius(theme::RADIUS_SMALL)
                 .stroke(stroke)
                 .fill(fill)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.spacing_mut().item_spacing.x = theme::GAP_SHAPE;
                         let height = ui.text_style_height(&egui::TextStyle::Body);
                         let side = semantics::shape_size(height);
                         let (rect, _) =

@@ -199,6 +199,8 @@ Global settings in `settings.toml`:
 | `ui.publish_ms` | 250 | Snapshot interval |
 | `ui.columns` | see 7.3 | Visible columns and their order |
 | `ui.zoom` | 1.0 | GUI zoom factor |
+| `ui.theme` | `system` | `system`, `light`, or `dark` |
+| `ui.density` | `normal` | Row height: `compact` 20, `normal` 23, `comfortable` 27 points |
 | `log.csv` | true | Write state-change events to a CSV file |
 
 ## 4. Engine

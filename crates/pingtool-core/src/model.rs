@@ -402,6 +402,36 @@ pub struct UiSettings {
     pub columns: Vec<String>,
     /// GUI zoom factor.
     pub zoom: f32,
+    /// Light, dark, or the theme of the system.
+    pub theme: ThemeMode,
+    /// Row height and spacing of the GUI.
+    pub density: Density,
+}
+
+/// The color theme of the GUI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    /// Follow the theme of the system.
+    #[default]
+    System,
+    /// Light theme.
+    Light,
+    /// Dark theme.
+    Dark,
+}
+
+/// Row height and spacing of the GUI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    /// Rows of 20 points.
+    Compact,
+    /// Rows of 23 points.
+    #[default]
+    Normal,
+    /// Rows of 27 points.
+    Comfortable,
 }
 
 /// Keys of the table columns that are visible by default, in their order.
@@ -426,6 +456,8 @@ impl Default for UiSettings {
             publish_ms: 250,
             columns: DEFAULT_COLUMNS.iter().map(|c| (*c).to_owned()).collect(),
             zoom: 1.0,
+            theme: ThemeMode::System,
+            density: Density::Normal,
         }
     }
 }

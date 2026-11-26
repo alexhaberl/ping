@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F029 Theme tokens, light/dark/system, density
+- F027 Linux packages: tar.gz with desktop file and icon
 
 Next:
-- F027 Linux packages: tar.gz with desktop file and icon
 - F030 Table layout and column sizing
 - F031 State emphasis and keyboard navigation
 - F032 Toolbar and summary layout

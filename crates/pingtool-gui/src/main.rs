@@ -13,6 +13,7 @@ mod eventlog;
 mod semantics;
 mod summary;
 mod table;
+mod theme;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
