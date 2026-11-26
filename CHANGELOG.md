@@ -5,6 +5,8 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-26
+
 ### Added
 
 - The GUI `pingtool` monitors many hosts with ICMP echo for IPv4 and IPv6.
@@ -22,3 +24,6 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - In the mode `continuous`, pingtool looks up names again and follows a new address.
 - If pingtool cannot open an ICMP socket, it shows the commands that give the permission.
 - The Linux package has an install script, a `.desktop` file, and an icon.
+
+[Unreleased]: https://github.com/scuq/ping/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/scuq/ping/releases/tag/v0.1.0

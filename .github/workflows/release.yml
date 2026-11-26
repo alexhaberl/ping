@@ -28,6 +28,9 @@ jobs:
           key: release-${{ matrix.arch }}
       - uses: mlugg/setup-zig@v2
         timeout-minutes: 5
+        # A fixed version needs no fetch of the version index, which failed in some runs.
+        with:
+          version: 0.17.1
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
