@@ -12,7 +12,7 @@ use pingtool_core::{
     State, format, target,
 };
 
-use crate::dialogs::{self, AddDialog, StartErrorAction};
+use crate::dialogs::{self, AddDialog, EditDialog, SettingsDialog, StartErrorAction};
 use crate::semantics;
 use crate::table::{Column, RowAction, Table};
 
@@ -54,6 +54,10 @@ pub struct Startup {
     pub notices: Vec<String>,
     /// The directory of the events files, or `None`.
     pub event_dir: Option<PathBuf>,
+    /// The file to write the settings to, or `None`.
+    pub settings_file: Option<PathBuf>,
+    /// `settings.toml` was not valid at the start. The app copies it before a write.
+    pub settings_broken: bool,
 }
 
 /// Time for which the bar "Removed n hosts - Undo" stays.
@@ -158,6 +162,10 @@ pub struct App {
     last_change: Option<Instant>,
     /// Problems with the files. The alert area shows them until the user closes them.
     notices: Vec<String>,
+    edit_dialog: EditDialog,
+    settings_dialog: SettingsDialog,
+    settings_file: Option<PathBuf>,
+    settings_broken: bool,
 }
 
 impl App {
@@ -174,6 +182,8 @@ impl App {
             hosts_file,
             notices,
             event_dir,
+            settings_file,
+            settings_broken,
         } = startup;
         let ctx = cc.egui_ctx.clone();
         // The engine thread calls this after each publish. It is the only cause of a
@@ -182,6 +192,8 @@ impl App {
         let result = Engine::start(settings.clone(), hosts, repaint);
         let mut app = Self::without_engine(settings);
         app.hosts_file = hosts_file;
+        app.settings_file = settings_file;
+        app.settings_broken = settings_broken;
         app.notices = notices;
         app.quit_after = quit_after.map(Duration::from_secs_f64);
         if let Some(column) = sort {
@@ -229,6 +241,10 @@ impl App {
             dirty_since: None,
             last_change: None,
             notices: Vec::new(),
+            edit_dialog: EditDialog::default(),
+            settings_dialog: SettingsDialog::default(),
+            settings_file: None,
+            settings_broken: false,
         }
     }
 
@@ -320,6 +336,12 @@ impl App {
         if let Some(hosts) = self.add_dialog.show(ui) {
             self.send(Command::Add(hosts));
         }
+        if let Some((ids, patch)) = self.edit_dialog.show(ui) {
+            self.send(Command::Update(ids, patch));
+        }
+        if let Some(settings) = self.settings_dialog.show(ui) {
+            self.apply_settings(settings);
+        }
 
         if let Some(error) = &self.start_error
             && dialogs::start_error(ui, error, &self.exe) == StartErrorAction::Quit
@@ -344,6 +366,10 @@ impl App {
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    if ui.button("Settings...").clicked() {
+                        self.settings_dialog.open(&self.settings);
+                    }
+                    ui.separator();
                     if ui.button("Quit").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -508,6 +534,35 @@ impl App {
         }
     }
 
+    /// Uses new settings at once and writes them to `settings.toml`.
+    fn apply_settings(&mut self, settings: Settings) {
+        self.send(Command::SetSettings(settings.clone()));
+        self.settings = settings;
+        let Some(path) = self.settings_file.clone() else {
+            return;
+        };
+        if self.settings_broken && path.exists() {
+            // The user did not correct the broken file. Keep it before the write.
+            match pingtool_core::config::backup(&path) {
+                Ok(copy) => self
+                    .notices
+                    .push(format!("The old settings file is in {}.", copy.display())),
+                Err(err) => {
+                    self.notices.push(format!(
+                        "The settings were not saved. The copy of the old file failed: {err}"
+                    ));
+                    return;
+                }
+            }
+        }
+        match pingtool_core::config::save_settings(&path, &self.settings) {
+            Ok(()) => self.settings_broken = false,
+            Err(err) => self
+                .notices
+                .push(format!("The settings were not saved. {err}")),
+        }
+    }
+
     /// Sends a command to the engine, if it runs. A command that changes the host list
     /// starts the delay for the write of `hosts.csv`.
     fn send(&mut self, command: Command) {
@@ -639,6 +694,7 @@ impl App {
             RowAction::Pause => self.pause(&ids),
             RowAction::Resume => self.send(Command::Resume(ids)),
             RowAction::Reset => self.send(Command::Reset(ids)),
+            RowAction::Edit => self.edit_dialog.open(&rows),
             RowAction::CopyTarget => {
                 let text: Vec<&str> = rows.iter().map(|r| r.target.as_ref()).collect();
                 ctx.copy_text(text.join("\n"));
@@ -659,13 +715,18 @@ impl App {
 
     /// The keys of the table. They work when no text field has the focus.
     fn keys(&mut self, ui: &Ui) {
-        if ui.ctx().egui_wants_keyboard_input() || self.add_dialog.open {
+        if ui.ctx().egui_wants_keyboard_input()
+            || self.add_dialog.open
+            || self.edit_dialog.open
+            || self.settings_dialog.open
+        {
             return;
         }
-        let (space, delete) = ui.input(|i| {
+        let (space, delete, enter) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::Delete),
+                i.key_pressed(egui::Key::Enter),
             )
         });
         let ids = self.table.selected_in_order();
@@ -689,6 +750,8 @@ impl App {
             }
         } else if delete {
             self.remove(&ids);
+        } else if enter {
+            self.act(ui.ctx(), RowAction::Edit);
         }
     }
 
@@ -1026,6 +1089,86 @@ mod tests {
         let expected: Vec<HostConfigWithoutId> = app.snapshot.rows.iter().map(config_of).collect();
         assert_eq!(loaded.hosts, expected);
         assert!(loaded.hosts[1].paused, "the pause is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_of_the_interval_of_100_mixed_hosts_changes_only_the_interval() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_engine();
+        let hosts: Vec<HostConfigWithoutId> = (0..100u32)
+            .map(|i| {
+                let mut host = HostConfigWithoutId::new(
+                    &format!("198.51.100.{}", i + 1),
+                    &app.settings.defaults,
+                );
+                host.interval_ms = 1000 + 100 * (i % 4);
+                host.timeout_ms = 500 + 50 * (i % 3);
+                host.ttl = 32 + (i % 2) as u8;
+                host
+            })
+            .collect();
+        app.send(Command::Add(hosts.clone()));
+        wait_for(&mut app, |s| s.rows.len() == 100);
+        select_all(&mut app);
+        app.act(&ctx, RowAction::Edit);
+        assert!(app.edit_dialog.open);
+        assert!(
+            app.edit_dialog.type_interval("2500"),
+            "the intervals were mixed"
+        );
+        let patch = app.edit_dialog.patch().unwrap();
+        let ids: Vec<HostId> = app.snapshot.rows.iter().map(|r| r.id).collect();
+        app.send(Command::Update(ids, patch));
+        wait_for(&mut app, |s| {
+            s.rows.iter().all(|r| r.config.interval_ms == 2500)
+        });
+        for (row, host) in app.snapshot.rows.iter().zip(&hosts) {
+            assert_eq!(row.config.timeout_ms, host.timeout_ms);
+            assert_eq!(row.config.ttl, host.ttl);
+            assert_eq!(row.target.as_ref(), host.target);
+        }
+    }
+
+    #[test]
+    fn changed_down_after_works_at_once_and_is_saved() {
+        let dir = std::env::temp_dir().join(format!("pingtool-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = pingtool_core::config::Paths::under(&dir);
+        let mut app = app_with_engine();
+        app.settings_file = Some(paths.settings());
+        let mut settings = app.settings.clone();
+        settings.state.down_after = 1;
+        app.apply_settings(settings);
+        assert!(app.notices.is_empty(), "{:?}", app.notices);
+
+        // The fake backend gives no reply. With down_after = 1, the first timeout gives DOWN.
+        app.add_text = "192.0.2.9".into();
+        app.add_from_field();
+        wait_for(&mut app, |s| s.rows.first().is_some_and(|r| r.lost == 1));
+        assert_eq!(app.snapshot.rows[0].state, State::Down);
+
+        let loaded = pingtool_core::config::load_settings(&paths.settings()).unwrap();
+        assert_eq!(loaded.state.down_after, 1);
+        assert_eq!(loaded, app.settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_settings_file_is_copied_before_the_write() {
+        let dir = std::env::temp_dir().join(format!("pingtool-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = pingtool_core::config::Paths::under(&dir);
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::write(paths.settings(), "[state\n").unwrap();
+        let mut app = App::without_engine(Settings::default());
+        app.settings_file = Some(paths.settings());
+        app.settings_broken = true;
+        app.apply_settings(Settings::default());
+        let copy = paths.config_dir.join("settings.toml.bak");
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "[state\n");
+        assert!(pingtool_core::config::load_settings(&paths.settings()).is_ok());
+        assert!(!app.settings_broken);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

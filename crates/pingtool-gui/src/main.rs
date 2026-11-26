@@ -87,8 +87,10 @@ fn main() -> anyhow::Result<()> {
 fn load(cli: &Cli) -> app::Startup {
     let mut notices = Vec::new();
     let paths = Paths::platform();
+    let mut settings_broken = false;
     let settings = match &paths {
         Some(paths) => config::load_settings(&paths.settings()).unwrap_or_else(|err| {
+            settings_broken = true;
             notices.push(format!(
                 "The settings were not loaded. pingtool uses the defaults and does not change the file. {err}"
             ));
@@ -149,6 +151,8 @@ fn load(cli: &Cli) -> app::Startup {
         hosts,
         hosts_file,
         notices,
+        settings_file: paths.as_ref().map(Paths::settings),
         event_dir: paths.map(|paths| paths.data_dir),
+        settings_broken,
     }
 }

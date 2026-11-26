@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F019 Edit hosts dialog and settings dialog
+- F020 Column choice and zoom
 
 Next:
-- F020 Column choice and zoom
 - F021 Import and export of host lists
 - F022 ICMP errors from the error queue and raw sockets
 - F023 Socket groups for TTL and DF

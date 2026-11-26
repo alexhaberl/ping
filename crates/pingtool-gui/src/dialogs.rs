@@ -1,8 +1,9 @@
 //! Dialogs: add hosts, edit hosts, settings, privilege error.
 
 use egui::{DragValue, Id, Modal, RichText, Ui};
+use pingtool_core::model::ResolveMode;
 use pingtool_core::model::{HostDefaults, INTERVAL_MS, PAYLOAD_LEN_MAX, TIMEOUT_MS, TTL_MIN};
-use pingtool_core::{Family, HostConfigWithoutId, StartError, hostfile};
+use pingtool_core::{Family, HostConfigWithoutId, Settings, StartError, hostfile};
 
 /// The dialog "Add hosts": several targets, one for each line, with common settings.
 #[derive(Debug)]
@@ -304,8 +305,629 @@ mod tests {
         assert!(parsed.hosts.iter().all(|h| h.interval_ms == 500));
     }
 
+    fn rows(count: u64) -> Vec<pingtool_core::RowSnapshot> {
+        use pingtool_core::snapshot::{HostConfigView, SPARK_LEN};
+        (0..count)
+            .map(|i| pingtool_core::RowSnapshot {
+                id: pingtool_core::HostId(i),
+                target: format!("192.0.2.{i}").into(),
+                label: None,
+                addr: None,
+                rev_name: None,
+                state: pingtool_core::State::Up,
+                state_since: std::time::UNIX_EPOCH,
+                reason: None,
+                last_rtt_us: None,
+                avg10_us: None,
+                min_us: None,
+                max_us: None,
+                avg_us: None,
+                jitter_us: None,
+                loss_pct: None,
+                sent: 0,
+                received: 0,
+                lost: 0,
+                late: 0,
+                reply_ttl: None,
+                spark: [None; SPARK_LEN],
+                spark_len: 0,
+                config: HostConfigView {
+                    interval_ms: 500 + 100 * (i as u32 % 3),
+                    timeout_ms: 800 + (i as u32 % 2) * 100,
+                    payload_len: 32,
+                    ttl: 64,
+                    dont_fragment: false,
+                    paused: false,
+                    family: Family::Any,
+                },
+                last_result_age_ms: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn edit_of_mixed_hosts_changes_only_the_edited_field() {
+        let rows = rows(100);
+        let refs: Vec<_> = rows.iter().collect();
+        let mut dialog = EditDialog::default();
+        dialog.open(&refs);
+        let interval = dialog.interval.as_mut().unwrap();
+        assert!(interval.mixed, "the intervals differ");
+        assert!(dialog.timeout.as_ref().unwrap().mixed);
+        assert!(!dialog.ttl.as_ref().unwrap().mixed, "all TTLs are 64");
+        assert_eq!(dialog.patch(), Ok(pingtool_core::HostPatch::default()));
+
+        let interval = dialog.interval.as_mut().unwrap();
+        interval.edited = true;
+        interval.value = "250".into();
+        let patch = dialog.patch().unwrap();
+        assert_eq!(
+            patch,
+            pingtool_core::HostPatch {
+                interval_ms: Some(250),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn edit_dialog_names_the_limit_in_the_error() {
+        let rows = rows(1);
+        let mut dialog = EditDialog::default();
+        dialog.open(&[&rows[0]]);
+        for (field, text, error) in [
+            ("interval", "50", "Interval must be from 100 to 3600000 ms."),
+            ("timeout", "abc", "Timeout must be from 50 to 30000 ms."),
+            ("ttl", "0", "TTL must be from 1 to 255."),
+        ] {
+            let mut d = EditDialog::default();
+            d.open(&[&rows[0]]);
+            let target = match field {
+                "interval" => d.interval.as_mut(),
+                "timeout" => d.timeout.as_mut(),
+                _ => d.ttl.as_mut(),
+            }
+            .unwrap();
+            target.edited = true;
+            target.value = text.into();
+            assert_eq!(d.patch(), Err(vec![error.to_owned()]));
+        }
+        let label = dialog.label.as_mut().unwrap();
+        label.edited = true;
+        label.value = "  ".into();
+        assert_eq!(
+            dialog.patch().unwrap().label,
+            Some(None),
+            "an empty label removes it"
+        );
+    }
+
+    #[test]
+    fn settings_dialog_uses_the_limits_of_the_settings() {
+        let mut dialog = SettingsDialog::default();
+        dialog.open(&Settings::default());
+        assert_eq!(dialog.settings(), Ok(Settings::default()));
+        let set = |dialog: &mut SettingsDialog, key: &str, text: &str| {
+            dialog
+                .numbers
+                .iter_mut()
+                .find(|(k, _, _)| *k == key)
+                .unwrap()
+                .2 = text.into();
+        };
+        set(&mut dialog, "state.down_after", "0");
+        assert_eq!(
+            dialog.settings(),
+            Err(vec![
+                "state.down_after was 0. It must be from 1 to 1000.".to_owned()
+            ])
+        );
+        set(&mut dialog, "state.down_after", "x");
+        assert_eq!(
+            dialog.settings(),
+            Err(vec![
+                "DOWN after this number of lost probes: \"x\" is not a number.".to_owned()
+            ])
+        );
+        set(&mut dialog, "state.down_after", " 5 ");
+        set(&mut dialog, "state.rtt_warn_ms", "150.5");
+        let settings = dialog.settings().unwrap();
+        assert_eq!(settings.state.down_after, 5);
+        assert_eq!(settings.state.rtt_warn_ms, 150.5);
+        assert_eq!(NUMBER_KEYS.len(), dialog.numbers.len());
+    }
+
     #[test]
     fn current_exe_is_an_absolute_path() {
         assert!(current_exe().starts_with('/'));
+    }
+}
+
+/// Returns the number in `text`, or an error that names the field and its limits.
+fn parse_number<T>(name: &str, text: &str, min: T, max: T, unit: &str) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
+{
+    let range = || format!("{name} must be from {min} to {max}{unit}.");
+    let value: T = text.trim().parse().map_err(|_| range())?;
+    if value < min || value > max {
+        return Err(range());
+    }
+    Ok(value)
+}
+
+/// One field of the edit dialog. It knows if the selected hosts have different values.
+#[derive(Clone, Debug, PartialEq)]
+struct Mixed<T> {
+    value: T,
+    /// The selected hosts have different values.
+    mixed: bool,
+    /// The user changed the field. Only a changed field goes into the patch.
+    edited: bool,
+}
+
+impl<T: Clone + PartialEq> Mixed<T> {
+    fn of(mut values: impl Iterator<Item = T>) -> Self {
+        let first = values.next().expect("one host at least");
+        let mixed = values.any(|value| value != first);
+        Self {
+            value: first,
+            mixed,
+            edited: false,
+        }
+    }
+}
+
+/// Shows a field. A mixed field that the user did not change shows "(mixed)" and a button.
+/// Returns true if the field shows its editor.
+fn mixed_row<T>(
+    ui: &mut Ui,
+    label: &str,
+    field: &mut Mixed<T>,
+    editor: impl FnOnce(&mut Ui, &mut T) -> bool,
+) -> bool {
+    ui.label(label);
+    let shown = if field.mixed && !field.edited {
+        let response = ui
+            .button("(mixed) - click to set one value")
+            .on_hover_text("The selected hosts have different values. They stay unchanged.");
+        if response.clicked() {
+            field.edited = true;
+        }
+        false
+    } else {
+        if editor(ui, &mut field.value) {
+            field.edited = true;
+        }
+        true
+    };
+    ui.end_row();
+    shown
+}
+
+fn text_editor(ui: &mut Ui, text: &mut String) -> bool {
+    ui.add(egui::TextEdit::singleline(text).desired_width(160.0))
+        .changed()
+}
+
+/// The dialog "Edit hosts": the settings of one or more hosts.
+#[derive(Debug, Default)]
+pub struct EditDialog {
+    /// The dialog is open.
+    pub open: bool,
+    ids: Vec<pingtool_core::HostId>,
+    label: Option<Mixed<String>>,
+    interval: Option<Mixed<String>>,
+    timeout: Option<Mixed<String>>,
+    payload: Option<Mixed<String>>,
+    ttl: Option<Mixed<String>>,
+    df: Option<Mixed<bool>>,
+    family: Option<Mixed<Family>>,
+}
+
+impl EditDialog {
+    /// Opens the dialog for `rows`. Does nothing if `rows` is empty.
+    pub fn open(&mut self, rows: &[&pingtool_core::RowSnapshot]) {
+        if rows.is_empty() {
+            return;
+        }
+        let all = || rows.iter().copied();
+        *self = Self {
+            open: true,
+            ids: all().map(|r| r.id).collect(),
+            label: Some(Mixed::of(
+                all().map(|r| r.label.as_deref().unwrap_or("").to_owned()),
+            )),
+            interval: Some(Mixed::of(all().map(|r| r.config.interval_ms.to_string()))),
+            timeout: Some(Mixed::of(all().map(|r| r.config.timeout_ms.to_string()))),
+            payload: Some(Mixed::of(all().map(|r| r.config.payload_len.to_string()))),
+            ttl: Some(Mixed::of(all().map(|r| r.config.ttl.to_string()))),
+            df: Some(Mixed::of(all().map(|r| r.config.dont_fragment))),
+            family: Some(Mixed::of(all().map(|r| r.config.family))),
+        };
+    }
+
+    /// Sets the interval field as if the user typed `text`. Returns true if the field was
+    /// mixed before.
+    #[cfg(test)]
+    pub fn type_interval(&mut self, text: &str) -> bool {
+        let field = self.interval.as_mut().expect("the dialog is open");
+        let mixed = field.mixed;
+        field.edited = true;
+        field.value = text.to_owned();
+        mixed
+    }
+
+    /// Returns the patch with the changed fields, or the errors of the fields.
+    pub fn patch(&self) -> Result<pingtool_core::HostPatch, Vec<String>> {
+        let mut patch = pingtool_core::HostPatch::default();
+        let mut errors = Vec::new();
+        let edited = |field: &Option<Mixed<String>>| {
+            field.as_ref().filter(|f| f.edited).map(|f| f.value.clone())
+        };
+        if let Some(label) = edited(&self.label) {
+            let label = label.trim().to_owned();
+            patch.label = Some((!label.is_empty()).then_some(label));
+        }
+        let mut number =
+            |text: Option<String>, apply: &mut dyn FnMut(&str) -> Result<(), String>| {
+                if let Some(text) = text
+                    && let Err(err) = apply(&text)
+                {
+                    errors.push(err);
+                }
+            };
+        number(edited(&self.interval), &mut |t| {
+            patch.interval_ms = Some(parse_number(
+                "Interval",
+                t,
+                INTERVAL_MS.0,
+                INTERVAL_MS.1,
+                " ms",
+            )?);
+            Ok(())
+        });
+        number(edited(&self.timeout), &mut |t| {
+            patch.timeout_ms = Some(parse_number(
+                "Timeout",
+                t,
+                TIMEOUT_MS.0,
+                TIMEOUT_MS.1,
+                " ms",
+            )?);
+            Ok(())
+        });
+        number(edited(&self.payload), &mut |t| {
+            patch.payload_len = Some(parse_number(
+                "Payload size",
+                t,
+                0,
+                PAYLOAD_LEN_MAX,
+                " bytes",
+            )?);
+            Ok(())
+        });
+        number(edited(&self.ttl), &mut |t| {
+            patch.ttl = Some(parse_number("TTL", t, TTL_MIN, u8::MAX, "")?);
+            Ok(())
+        });
+        if let Some(df) = self.df.as_ref().filter(|f| f.edited) {
+            patch.dont_fragment = Some(df.value);
+        }
+        if let Some(family) = self.family.as_ref().filter(|f| f.edited) {
+            patch.family = Some(family.value);
+        }
+        if errors.is_empty() {
+            Ok(patch)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Shows the dialog if it is open. Returns the hosts and the patch when the user clicks
+    /// Apply.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+    ) -> Option<(Vec<pingtool_core::HostId>, pingtool_core::HostPatch)> {
+        if !self.open {
+            return None;
+        }
+        let mut result = None;
+        let mut close = false;
+        let count = self.ids.len();
+        let modal = Modal::new(Id::unique("edit_hosts")).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            let hosts = if count == 1 {
+                "1 host".to_owned()
+            } else {
+                format!("{count} hosts")
+            };
+            ui.heading(format!("Edit {hosts}"));
+            ui.label(
+                "A changed field applies to all selected hosts. The other fields stay unchanged.",
+            );
+            ui.add_space(6.0);
+            egui::Grid::new("edit_fields")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    let Self {
+                        label,
+                        interval,
+                        timeout,
+                        payload,
+                        ttl,
+                        df,
+                        family,
+                        ..
+                    } = self;
+                    for (name, field) in [
+                        ("Label", label),
+                        ("Interval (ms)", interval),
+                        ("Timeout (ms)", timeout),
+                        ("Payload size (bytes)", payload),
+                        ("TTL", ttl),
+                    ] {
+                        if let Some(field) = field {
+                            mixed_row(ui, name, field, text_editor);
+                        }
+                    }
+                    if let Some(df) = df {
+                        mixed_row(ui, "DF flag (IPv4)", df, |ui, value| {
+                            ui.checkbox(value, "Set").changed()
+                        });
+                    }
+                    if let Some(family) = family {
+                        mixed_row(ui, "Address family", family, |ui, value| {
+                            let mut changed = false;
+                            egui::ComboBox::from_id_salt("edit_family")
+                                .selected_text(family_text(*value))
+                                .show_ui(ui, |ui| {
+                                    for option in [Family::Any, Family::V4, Family::V6] {
+                                        changed |= ui
+                                            .selectable_value(value, option, family_text(option))
+                                            .changed();
+                                    }
+                                });
+                            changed
+                        });
+                    }
+                });
+            ui.add_space(6.0);
+            let patch = self.patch();
+            if let Err(errors) = &patch {
+                for error in errors {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            }
+            ui.horizontal(|ui| {
+                let ready = matches!(&patch, Ok(p) if !p.is_empty());
+                if ui
+                    .add_enabled(ready, egui::Button::new(format!("Apply to {hosts}")))
+                    .clicked()
+                    && let Ok(patch) = patch
+                {
+                    result = Some((self.ids.clone(), patch));
+                    close = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if modal.should_close() || close {
+            self.open = false;
+        }
+        result
+    }
+}
+
+/// The text fields of the settings dialog, one for each number of docs/spec.md section 3.4.
+#[derive(Debug, Default)]
+pub struct SettingsDialog {
+    /// The dialog is open.
+    pub open: bool,
+    base: Settings,
+    numbers: Vec<(&'static str, &'static str, String)>,
+}
+
+/// The numbers of the settings dialog: key, label, and a function that reads the value.
+const NUMBER_KEYS: [(&str, &str); 13] = [
+    ("defaults.interval_ms", "Interval for new hosts (ms)"),
+    ("defaults.timeout_ms", "Timeout for new hosts (ms)"),
+    ("defaults.payload_len", "Payload size for new hosts (bytes)"),
+    ("defaults.ttl", "TTL for new hosts"),
+    ("state.down_after", "DOWN after this number of lost probes"),
+    ("state.up_after", "Leave DOWN after this number of replies"),
+    ("state.loss_warn_pct", "DEGRADED at a loss of (%)"),
+    (
+        "state.rtt_warn_ms",
+        "DEGRADED at an Avg 10 of (ms), 0 is off",
+    ),
+    ("state.loss_window", "Loss window (probes)"),
+    (
+        "resolve.refresh_s",
+        "Lookup again after (s), mode continuous",
+    ),
+    ("resolve.retry_s", "Lookup again after a failure (s)"),
+    ("ui.publish_ms", "Snapshot interval (ms)"),
+    ("ui.zoom", "Zoom factor"),
+];
+
+fn number_text(settings: &Settings, key: &str) -> String {
+    match key {
+        "defaults.interval_ms" => settings.defaults.interval_ms.to_string(),
+        "defaults.timeout_ms" => settings.defaults.timeout_ms.to_string(),
+        "defaults.payload_len" => settings.defaults.payload_len.to_string(),
+        "defaults.ttl" => settings.defaults.ttl.to_string(),
+        "state.down_after" => settings.state.down_after.to_string(),
+        "state.up_after" => settings.state.up_after.to_string(),
+        "state.loss_warn_pct" => settings.state.loss_warn_pct.to_string(),
+        "state.rtt_warn_ms" => settings.state.rtt_warn_ms.to_string(),
+        "state.loss_window" => settings.state.loss_window.to_string(),
+        "resolve.refresh_s" => settings.resolve.refresh_s.to_string(),
+        "resolve.retry_s" => settings.resolve.retry_s.to_string(),
+        "ui.publish_ms" => settings.ui.publish_ms.to_string(),
+        "ui.zoom" => settings.ui.zoom.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Writes the number of `key` from `text` into `settings`.
+fn set_number(settings: &mut Settings, key: &str, label: &str, text: &str) -> Result<(), String> {
+    let wrong = || format!("{label}: \"{}\" is not a number.", text.trim());
+    let int = |t: &str| t.trim().parse::<u32>().map_err(|_| wrong());
+    let float = |t: &str| t.trim().parse::<f32>().map_err(|_| wrong());
+    match key {
+        "defaults.interval_ms" => settings.defaults.interval_ms = int(text)?,
+        "defaults.timeout_ms" => settings.defaults.timeout_ms = int(text)?,
+        "defaults.payload_len" => {
+            settings.defaults.payload_len = u16::try_from(int(text)?)
+                .map_err(|_| format!("Payload size must be from 0 to {PAYLOAD_LEN_MAX} bytes."))?
+        }
+        "defaults.ttl" => {
+            settings.defaults.ttl = u8::try_from(int(text)?)
+                .map_err(|_| format!("TTL must be from {TTL_MIN} to 255."))?
+        }
+        "state.down_after" => settings.state.down_after = int(text)?,
+        "state.up_after" => settings.state.up_after = int(text)?,
+        "state.loss_warn_pct" => settings.state.loss_warn_pct = float(text)?,
+        "state.rtt_warn_ms" => settings.state.rtt_warn_ms = float(text)?,
+        "state.loss_window" => settings.state.loss_window = int(text)?,
+        "resolve.refresh_s" => settings.resolve.refresh_s = int(text)?,
+        "resolve.retry_s" => settings.resolve.retry_s = int(text)?,
+        "ui.publish_ms" => settings.ui.publish_ms = int(text)?,
+        "ui.zoom" => settings.ui.zoom = float(text)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+impl SettingsDialog {
+    /// Opens the dialog with the values of `settings`.
+    pub fn open(&mut self, settings: &Settings) {
+        self.open = true;
+        self.base = settings.clone();
+        self.numbers = NUMBER_KEYS
+            .iter()
+            .map(|(key, label)| (*key, *label, number_text(settings, key)))
+            .collect();
+    }
+
+    /// Returns the settings of the dialog, or the errors.
+    ///
+    /// The limits come from [`Settings::validate`], so the dialog and `settings.toml` have
+    /// the same limits.
+    pub fn settings(&self) -> Result<Settings, Vec<String>> {
+        let mut settings = self.base.clone();
+        let mut errors = Vec::new();
+        for (key, label, text) in &self.numbers {
+            if let Err(err) = set_number(&mut settings, key, label, text) {
+                errors.push(err);
+            }
+        }
+        if errors.is_empty()
+            && let Err(err) = settings.validate()
+        {
+            errors.push(err.to_string());
+        }
+        if errors.is_empty() {
+            Ok(settings)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Shows the dialog if it is open. Returns the new settings when the user clicks Apply.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Settings> {
+        if !self.open {
+            return None;
+        }
+        let mut result = None;
+        let mut close = false;
+        let modal = Modal::new(Id::unique("settings")).show(ui.ctx(), |ui| {
+            ui.set_width(560.0);
+            ui.heading("Settings");
+            egui::ScrollArea::vertical()
+                .max_height(480.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("settings_fields")
+                        .num_columns(2)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (key, label, text) in &mut self.numbers {
+                                ui.label(*label).on_hover_text(*key);
+                                ui.add(egui::TextEdit::singleline(text).desired_width(120.0));
+                                ui.end_row();
+                            }
+                            let base = &mut self.base;
+                            ui.label("DF flag for new hosts");
+                            ui.checkbox(&mut base.defaults.dont_fragment, "Set");
+                            ui.end_row();
+                            ui.label("Address family for new hosts");
+                            egui::ComboBox::from_id_salt("settings_family")
+                                .selected_text(family_text(base.defaults.family))
+                                .show_ui(ui, |ui| {
+                                    for option in [Family::Any, Family::V4, Family::V6] {
+                                        ui.selectable_value(
+                                            &mut base.defaults.family,
+                                            option,
+                                            family_text(option),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Name lookup");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut base.resolve.mode, ResolveMode::Once, "Once");
+                                ui.radio_value(
+                                    &mut base.resolve.mode,
+                                    ResolveMode::Continuous,
+                                    "Continuous",
+                                );
+                            });
+                            ui.end_row();
+                            ui.label("Reverse names");
+                            ui.checkbox(
+                                &mut base.resolve.reverse,
+                                "Look up the names of the addresses",
+                            );
+                            ui.end_row();
+                            ui.label("Failed lookup");
+                            ui.checkbox(
+                                &mut base.resolve.unresolved_counts_as_lost,
+                                "Count as a lost probe",
+                            );
+                            ui.end_row();
+                            ui.label("Events file");
+                            ui.checkbox(&mut base.log.csv, "Write events-YYYY-MM-DD.csv");
+                            ui.end_row();
+                        });
+                });
+            ui.add_space(6.0);
+            let settings = self.settings();
+            if let Err(errors) = &settings {
+                for error in errors {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(settings.is_ok(), egui::Button::new("Apply and save"))
+                    .clicked()
+                    && let Ok(settings) = settings
+                {
+                    result = Some(settings);
+                    close = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if modal.should_close() || close {
+            self.open = false;
+        }
+        result
     }
 }

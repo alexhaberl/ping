@@ -548,6 +548,8 @@ pub enum RowAction {
     Resume,
     /// Set the counters to zero.
     Reset,
+    /// Open the edit dialog.
+    Edit,
     /// Copy the targets to the clipboard, one for each line.
     CopyTarget,
     /// Copy the addresses to the clipboard, one for each line.
@@ -783,6 +785,7 @@ fn context_menu(ui: &mut Ui, count: usize) -> Option<RowAction> {
     item(ui, format!("Pause {hosts}"), RowAction::Pause);
     item(ui, format!("Resume {hosts}"), RowAction::Resume);
     item(ui, format!("Reset counters of {hosts}"), RowAction::Reset);
+    item(ui, "Edit settings...".to_owned(), RowAction::Edit);
     ui.separator();
     item(ui, "Copy target".to_owned(), RowAction::CopyTarget);
     item(ui, "Copy IP".to_owned(), RowAction::CopyIp);
