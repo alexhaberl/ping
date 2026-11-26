@@ -20,6 +20,73 @@ use crate::theme;
 /// Number of frame times that the debug overlay keeps.
 const FRAME_HISTORY: usize = 120;
 
+/// Draws a text field with a magnifier at the start and a clear button at the end. The
+/// clear button shows only when the field has text. Returns the response of the text.
+fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> egui::Response {
+    let visuals = ui.visuals().clone();
+    let palette = theme::palette(visuals.dark_mode);
+    let height = ui.spacing().interact_size.y;
+    let mut text_response = None;
+    let frame = egui::Frame::new()
+        .fill(visuals.text_edit_bg_color())
+        .stroke(visuals.widgets.inactive.bg_stroke)
+        .corner_radius(theme::RADIUS)
+        .inner_margin(egui::Margin::symmetric(4, 0))
+        .show(ui, |ui| {
+            ui.set_width(theme::WIDTH_FILTER);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let side = height * 0.6;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(side, height), egui::Sense::hover());
+                let stroke = egui::Stroke::new(1.5, palette.text_muted);
+                let center = rect.center() - egui::vec2(side * 0.1, side * 0.1);
+                let radius = side * 0.32;
+                ui.painter().circle_stroke(center, radius, stroke);
+                let from = center + egui::vec2(radius, radius) * 0.75;
+                ui.painter()
+                    .line_segment([from, from + egui::vec2(side, side) * 0.28], stroke);
+                let clear_width = if text.is_empty() { 0.0 } else { height };
+                let response = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .hint_text(hint)
+                        .frame(egui::Frame::NONE)
+                        .desired_width(ui.available_width() - clear_width - 4.0),
+                );
+                if !text.is_empty() {
+                    let (rect, clear) =
+                        ui.allocate_exact_size(egui::vec2(height, height), egui::Sense::click());
+                    let color = if clear.hovered() {
+                        palette.text
+                    } else {
+                        palette.text_muted
+                    };
+                    let c = rect.center();
+                    let h = height * 0.18;
+                    let stroke = egui::Stroke::new(1.5, color);
+                    ui.painter()
+                        .line_segment([c - egui::vec2(h, h), c + egui::vec2(h, h)], stroke);
+                    ui.painter()
+                        .line_segment([c + egui::vec2(-h, h), c + egui::vec2(h, -h)], stroke);
+                    if clear.on_hover_text("Clear the filter").clicked() {
+                        text.clear();
+                    }
+                }
+                text_response = Some(response);
+            });
+        });
+    let response = text_response.expect("the frame draws the field");
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            frame.response.rect,
+            theme::RADIUS,
+            visuals.selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
 /// Returns the window icon: a ring with a dot, in a color that no state uses.
 pub fn icon() -> egui::IconData {
     const SIZE: u32 = 64;
@@ -575,22 +642,49 @@ impl App {
             if response.changed() {
                 self.add_error = None;
             }
-            if ui.button("Add").clicked() || entered {
+            if ui
+                .button("Add")
+                .on_hover_text("Add the target of the field. Enter also adds it.")
+                .clicked()
+                || entered
+            {
                 self.add_from_field();
             }
-            if ui.button("Add hosts...").clicked() {
+            if ui
+                .button("Add hosts...")
+                .on_hover_text("Add many targets, one on each line, with their settings.")
+                .clicked()
+            {
                 self.add_dialog.open(&self.settings.defaults);
             }
             if let Some(error) = &self.add_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            ui.separator();
-            if ui.button("Pause all").clicked() {
-                self.pause_all();
-            }
-            if ui.button("Resume all").clicked() {
-                self.send(Command::ResumeAll);
-            }
+            // The global actions are at the right end of the row.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Settings...")
+                    .on_hover_text("Defaults for new hosts, thresholds, name lookup, theme.")
+                    .clicked()
+                {
+                    self.settings_dialog.open(&self.settings);
+                }
+                ui.separator();
+                if ui
+                    .button("Resume all")
+                    .on_hover_text("Resume all paused hosts.")
+                    .clicked()
+                {
+                    self.send(Command::ResumeAll);
+                }
+                if ui
+                    .button("Pause all")
+                    .on_hover_text("Stop the probes to all hosts. The counters stay.")
+                    .clicked()
+                {
+                    self.pause_all();
+                }
+            });
         });
     }
 
@@ -1052,11 +1146,10 @@ impl App {
                 }
                 ui.separator();
             }
-            ui.label("Filter:");
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.table.filter.text)
-                    .hint_text("target, label, IP, or name")
-                    .desired_width(theme::WIDTH_FILTER),
+            let response = search_field(
+                ui,
+                &mut self.table.filter.text,
+                "Filter: target, label, IP, or name",
             );
             if self.focus_filter {
                 response.request_focus();
@@ -1065,25 +1158,24 @@ impl App {
             if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 response.surrender_focus();
             }
+            let freeze = self.table.freeze;
             if ui
-                .add_enabled(
-                    !self.table.filter.text.is_empty(),
-                    egui::Button::new("Clear"),
+                .add(egui::Button::new("Freeze order").selected(freeze))
+                .on_hover_text(
+                    "The rows keep their order. The values still update. Click again to sort.",
                 )
                 .clicked()
             {
-                self.table.filter.text.clear();
+                self.table.freeze = !freeze;
             }
-            ui.separator();
-            ui.checkbox(&mut self.table.freeze, "Freeze order")
-                .on_hover_text("The rows keep their order. The values still update.");
-            ui.separator();
-            let shown = self.table.view.order.len();
-            let total = self.snapshot.rows.len();
-            let selected = self.table.selection.ids.len();
-            ui.label(format!(
-                "{shown} of {total} hosts shown, {selected} selected"
-            ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let shown = self.table.view.order.len();
+                let total = self.snapshot.rows.len();
+                let selected = self.table.selection.ids.len();
+                ui.label(format!(
+                    "{shown} of {total} hosts shown, {selected} selected"
+                ));
+            });
         });
     }
 

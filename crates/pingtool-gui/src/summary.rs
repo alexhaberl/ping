@@ -41,7 +41,6 @@ pub fn show(
     let dark = ui.visuals().dark_mode;
     let mut clicked = None;
     ui.horizontal(|ui| {
-        ui.label("Summary:");
         for state in semantics::SUMMARY_ORDER {
             let count = counts[state.index()];
             let look = semantics::look(state);
@@ -52,15 +51,16 @@ pub fn show(
                 semantics::color(state, dark)
             };
             let active = *filter == Some(state);
+            // An active filter has a frame and a faint fill in the color of its state.
             let stroke = if state == State::Down && count > 0 {
                 Stroke::new(theme::STROKE_STRONG, semantics::color(State::Down, dark))
             } else if active {
-                ui.visuals().selection.stroke
+                Stroke::new(theme::STROKE, semantics::color(state, dark))
             } else {
                 Stroke::NONE
             };
             let fill = if active {
-                ui.visuals().selection.bg_fill
+                semantics::color(state, dark).gamma_multiply(0.15)
             } else {
                 egui::Color32::TRANSPARENT
             };

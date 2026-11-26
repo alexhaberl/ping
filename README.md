@@ -72,9 +72,9 @@ The window has these parts, from the top:
 
 1. The menu: File, View, Hosts, Help.
 2. The alert area. It shows "Engine not updating" when the data is old, problems with the files, and the bar "Removed n hosts" with Undo.
-3. The add field. Type a target and press Enter, or click **Add hosts...** for many targets.
+3. The add field. Type a target and press Enter, or click **Add hosts...** for many targets. **Pause all**, **Resume all**, and **Settings...** are at the right end of this row.
 4. The summary bar: the number of hosts in each state. Click a state to show only the hosts in that state. Click it again to show all hosts.
-5. The filter field: text that the target, the label, the IP, or the reverse name must contain.
+5. The filter field: text that the target, the label, the IP, or the reverse name must contain. The × in the field clears it. **Freeze order** keeps the order of the rows until you click it again. The counts of shown and selected hosts are at the right.
 6. The host table, with the detail panel at the right.
 7. The event panel: the newest state changes first.
 8. The status bar: socket type, number of hosts, probes for each second, data age, and diagnostic counters.

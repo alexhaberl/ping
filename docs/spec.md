@@ -519,7 +519,11 @@ Rules:
 +--------------------------------------------------------------------------------+
 ```
 
-- Top panel: input, global buttons, summary bar, filter. It is always visible.
+- Top panel: it is always visible. It has three rows:
+  1. The add field, Add, Add hosts..., and at the right end Pause all, Resume all, and Settings....
+  2. The summary bar.
+  3. The filter field with a magnifier and a clear button (×) in the field, the toggle button Freeze order, and at the right end the counts of shown and selected hosts.
+- Each button of the top panel has a tooltip.
 - Center: the host table.
 - Right panel: detail of the selected host. The user can hide it.
 - Bottom panel: event log, collapsible.
@@ -531,6 +535,7 @@ Rules:
 - An item with count 0 is drawn dim but stays in its position.
 - A click on an item filters the table to that state. A second click clears the filter.
 - The `DOWN` item is first and has a frame when its count is not 0.
+- The active filter item has a frame and a faint fill in the color of its state.
 
 ### 7.3 Table
 
