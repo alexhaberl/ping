@@ -290,24 +290,20 @@ fn header(ui: &mut Ui, icon: Icon, title: &str, closable: bool) -> bool {
     if !closable {
         return false;
     }
-    let close_rect = Rect::from_center_size(
-        Pos2::new(rect.right() - margin + 2.0 - 11.0, rect.center().y),
-        Vec2::splat(22.0),
+    // The geometry of a window button of the desktop: 28 x 24 points, no frame, a flat
+    // fill on hover, and a thin cross in the title color.
+    let close_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 4.0 - 28.0, rect.center().y - 12.0),
+        Vec2::new(28.0, 24.0),
     );
     let response = ui
         .interact(close_rect, ui.scope_id().with("close"), Sense::click())
         .on_hover_text("Close (Esc)");
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(close_rect, theme::RADIUS_SMALL, palette.hover);
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(close_rect, 0.0, palette.border);
     }
-    let color = if response.hovered() {
-        palette.text
-    } else {
-        palette.text_muted
-    };
-    let cross = close_rect.shrink(6.5);
-    let stroke = Stroke::new(1.5, color);
+    let cross = Rect::from_center_size(close_rect.center(), Vec2::splat(9.0));
+    let stroke = Stroke::new(1.2, palette.text);
     ui.painter()
         .line_segment([cross.left_top(), cross.right_bottom()], stroke);
     ui.painter()
