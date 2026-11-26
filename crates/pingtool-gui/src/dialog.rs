@@ -291,7 +291,7 @@ fn header(ui: &mut Ui, icon: Icon, title: &str, closable: bool) -> bool {
         return false;
     }
     // The geometry of a window button of the desktop: 28 x 24 points, no frame, a flat
-    // fill on hover, and a thin cross in the title color.
+    // fill on hover, and a filled square in the title color.
     let close_rect = Rect::from_min_size(
         Pos2::new(rect.right() - 4.0 - 28.0, rect.center().y - 12.0),
         Vec2::new(28.0, 24.0),
@@ -302,12 +302,9 @@ fn header(ui: &mut Ui, icon: Icon, title: &str, closable: bool) -> bool {
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(close_rect, 0.0, palette.border);
     }
-    let cross = Rect::from_center_size(close_rect.center(), Vec2::splat(9.0));
-    let stroke = Stroke::new(1.2, palette.text);
-    ui.painter()
-        .line_segment([cross.left_top(), cross.right_bottom()], stroke);
-    ui.painter()
-        .line_segment([cross.right_top(), cross.left_bottom()], stroke);
+    // A filled square, as the close button of the window frame of the desktop.
+    let square = Rect::from_center_size(close_rect.center(), Vec2::splat(10.0));
+    ui.painter().rect_filled(square, 1.0, palette.text);
     response.clicked()
 }
 
