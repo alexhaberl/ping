@@ -1,7 +1,7 @@
 ---
 id: F002
 title: CI with fmt, clippy, tests, Linux cross builds and ldd check
-status: planned
+status: in_progress
 phase: P01
 tags: [build, ci]
 decisions: [ADR-008]
@@ -22,3 +22,5 @@ GitHub Actions guards format, lints, tests, and the linkage of the Linux artifac
 ## Acceptance
 - CI is green on main and builds the four Linux artifacts.
 - check-ldd.sh fails on a binary with an extra library (test it once with a wrong list).
+- Open: CI did not run yet. Push main, then make sure that all jobs are green before 'pmm done F002'.
+- Local result: check-ldd.sh passes for the GUI binary, fails with a wrong list (exit status 1), and passes for the static aarch64 musl CLI binary.
