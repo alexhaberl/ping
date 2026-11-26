@@ -1,0 +1,225 @@
+//! Tests of the pingtool-cli binary and the loopback test of the engine.
+//!
+//! The tests that send ICMP are skipped with a message if this machine does not permit
+//! ICMP sockets.
+
+use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use pingtool_core::{Engine, HostConfigWithoutId, Settings, State};
+
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pingtool-cli"))
+        .args(args)
+        .output()
+        .expect("pingtool-cli did not start")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Reports whether the test must stop because the machine does not permit ICMP sockets.
+fn no_icmp(output: &Output) -> bool {
+    if output.status.code() == Some(2) {
+        eprintln!("SKIPPED: {}", stderr(output));
+        return true;
+    }
+    false
+}
+
+fn host_file(name: &str, text: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("pingtool-test-{}-{name}", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn usage_errors_give_exit_status_1() {
+    for args in [
+        &[][..],
+        &["run"],
+        &["run", "--hosts"],
+        &["run", "--hosts", "/nonexistent/hosts.csv"],
+        &["run", "--hosts", "x", "--format", "xml"],
+        &["run", "--hosts", "x", "--interval", "5"],
+        &["bench"],
+        &["bench", "--count", "0"],
+        &["bench", "--count", "5", "--duration", "0"],
+        &["frobnicate"],
+    ] {
+        let output = cli(args);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(!stderr(&output).is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn help_and_version_give_exit_status_0() {
+    let output = cli(&["--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).contains("bench"));
+    let output = cli(&["--version"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).starts_with("pingtool-cli "));
+}
+
+#[test]
+fn host_list_without_a_valid_target_is_a_usage_error() {
+    let path = host_file("bad.csv", "# nothing\n192.0.2.300\n");
+    let output = cli(&["run", "--hosts", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(
+        err.contains(":2: \"192.0.2.300\" was not an address"),
+        "{err}"
+    );
+    assert!(err.contains("has no valid target"), "{err}");
+}
+
+#[test]
+fn run_prints_one_json_line_for_each_state_change() {
+    let path = host_file(
+        "jsonl.csv",
+        "127.0.0.1,loop \"one\"\nlocalhost\nbad line here\n",
+    );
+    let output = cli(&[
+        "run",
+        "--hosts",
+        path.to_str().unwrap(),
+        "--format",
+        "jsonl",
+        "--duration",
+        "1.5",
+    ]);
+    let _ = std::fs::remove_file(&path);
+    if no_icmp(&output) {
+        return;
+    }
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(":3: "),
+        "the line with the error has its number"
+    );
+    let out = stdout(&output);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    for line in &lines {
+        assert!(line.starts_with("{\"time\":\"20"), "{line}");
+        assert!(
+            line.contains("\"from\":\"PENDING\",\"to\":\"UP\",\"reason\":null}"),
+            "{line}"
+        );
+    }
+    assert!(out.contains("\"target\":\"127.0.0.1\""), "{out}");
+    assert!(out.contains("\"target\":\"localhost\""), "{out}");
+}
+
+#[test]
+fn run_prints_a_table_at_each_second() {
+    let path = host_file("table.csv", "127.0.0.1\n127.0.0.2,,200\n");
+    let output = cli(&[
+        "run",
+        "--hosts",
+        path.to_str().unwrap(),
+        "--duration",
+        "2.3",
+    ]);
+    let _ = std::fs::remove_file(&path);
+    if no_icmp(&output) {
+        return;
+    }
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert_eq!(out.matches("STATE ").count(), 2, "{out}");
+    assert!(out.contains("hosts 2  DOWN 0  UP 2"), "{out}");
+    assert!(out.contains("RTT (ms)"), "{out}");
+    let last = out.lines().last().unwrap();
+    assert!(last.starts_with("UP         127.0.0.2"), "{last}");
+    assert!(
+        stderr(&output).contains("ICMP"),
+        "the backend mode is on stderr"
+    );
+}
+
+#[test]
+fn bench_prints_the_measurements() {
+    let output = cli(&[
+        "bench",
+        "--count",
+        "50",
+        "--interval",
+        "200",
+        "--duration",
+        "1.5",
+    ]);
+    if no_icmp(&output) {
+        return;
+    }
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("hosts 50, interval 200 ms"), "{out}");
+    assert!(out.contains("up 50 of 50, all up after"), "{out}");
+    for text in [
+        "replies/s",
+        "send time against the plan: p50",
+        "rtt mean",
+        "cpu ",
+        "peak rss",
+        "skipped 0",
+    ] {
+        assert!(out.contains(text), "{text} is missing in:\n{out}");
+    }
+}
+
+/// Section 10.2 of docs/spec.md: 2000 hosts from 127.0.0.1 to 127.0.7.208 are UP in 3 s.
+#[test]
+fn loopback_2000_hosts_are_up_within_3_seconds() {
+    let mut settings = Settings::default();
+    settings.resolve.reverse = false;
+    let hosts: Vec<HostConfigWithoutId> = (1..=2000u32)
+        .map(|i| {
+            let addr = std::net::Ipv4Addr::from(0x7F00_0000 + i).to_string();
+            HostConfigWithoutId::new(&addr, &settings.defaults)
+        })
+        .collect();
+    assert_eq!(hosts.last().unwrap().target, "127.0.7.208");
+    let engine = match Engine::start(settings, hosts, Box::new(|| {})) {
+        Ok(engine) => engine,
+        Err(err) => {
+            eprintln!("SKIPPED: {err}");
+            return;
+        }
+    };
+    let start = Instant::now();
+    loop {
+        let snapshot = engine.snapshot();
+        let up = snapshot.counts[State::Up.index()];
+        if up == 2000 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{up} of 2000 hosts were UP after 3 s, counts {:?}, diag {:?}",
+            snapshot.counts,
+            snapshot.diag
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let snapshot = engine.snapshot();
+    assert_eq!(snapshot.diag.foreign, 0);
+    assert_eq!(snapshot.diag.clock_step, 0);
+    assert!(snapshot.rows.iter().all(|row| row.lost == 0));
+    engine.shutdown();
+}

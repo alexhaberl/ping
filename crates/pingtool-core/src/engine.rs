@@ -22,7 +22,10 @@ use crate::model::{HostConfig, HostConfigWithoutId, HostId, HostPatch, Settings}
 use crate::packet::{TOKEN_LEN, Token};
 use crate::resolver::{Resolved, Resolver};
 use crate::scheduler::{DueSend, DueTimeout, Scheduler};
-use crate::snapshot::{DetailSnapshot, Diag, HostConfigView, RowSnapshot, SPARK_LEN, Snapshot};
+use crate::snapshot::{
+    DetailSnapshot, Diag, HostConfigView, RowSnapshot, SEND_DEV_BUCKET_US, SEND_DEV_BUCKETS,
+    SPARK_LEN, Snapshot,
+};
 use crate::state::{self, State};
 use crate::stats::HostStats;
 
@@ -743,6 +746,13 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 host.dirty = true;
                 self.changed = true;
                 self.sends += 1;
+                let dev = if now >= due.planned {
+                    now - due.planned
+                } else {
+                    due.planned - now
+                };
+                let bucket = (dev.as_micros() as u64 / SEND_DEV_BUCKET_US) as usize;
+                self.diag.send_dev[bucket.min(SEND_DEV_BUCKETS - 1)] += 1;
                 // An old probe with this key had 64 newer probes. Its reply is not expected.
                 self.probes.insert(
                     (addr, seq),

@@ -7,6 +7,7 @@ pub mod clock;
 pub mod config;
 pub mod engine;
 pub mod events;
+pub mod format;
 pub mod hostfile;
 pub mod model;
 pub mod packet;

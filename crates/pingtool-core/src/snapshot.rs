@@ -47,8 +47,13 @@ impl Snapshot {
     }
 }
 
+/// Number of buckets in [`Diag::send_dev`].
+pub const SEND_DEV_BUCKETS: usize = 64;
+/// Width of one bucket of [`Diag::send_dev`] in microseconds.
+pub const SEND_DEV_BUCKET_US: u64 = 100;
+
 /// Diagnostic values of the engine.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Diag {
     /// Echo requests for each second, measured since the last snapshot.
     pub sends_per_s: f32,
@@ -64,6 +69,45 @@ pub struct Diag {
     pub send_again: u64,
     /// Probes that wait for a reply or for the end of the time for late replies.
     pub outstanding: u32,
+    /// Histogram of the difference between the send time and the planned time, since the
+    /// start of the engine. Bucket `i` counts the sends with a difference from `i * 100 us`
+    /// to less than `(i + 1) * 100 us`. The last bucket also counts all larger differences.
+    pub send_dev: [u64; SEND_DEV_BUCKETS],
+}
+
+impl Default for Diag {
+    fn default() -> Self {
+        Self {
+            sends_per_s: 0.0,
+            replies_per_s: 0.0,
+            foreign: 0,
+            skipped: 0,
+            clock_step: 0,
+            send_again: 0,
+            outstanding: 0,
+            send_dev: [0; SEND_DEV_BUCKETS],
+        }
+    }
+}
+
+impl Diag {
+    /// Returns the upper limit in microseconds of the bucket that holds the percentile `p`
+    /// (0 to 100) of the send time differences. Returns `None` before the first send.
+    pub fn send_dev_percentile_us(&self, p: f64) -> Option<u64> {
+        let total: u64 = self.send_dev.iter().sum();
+        if total == 0 {
+            return None;
+        }
+        let rank = ((p / 100.0) * total as f64).ceil().max(1.0) as u64;
+        let mut seen = 0;
+        for (i, count) in self.send_dev.iter().enumerate() {
+            seen += count;
+            if seen >= rank {
+                return Some((i as u64 + 1) * SEND_DEV_BUCKET_US);
+            }
+        }
+        Some(SEND_DEV_BUCKETS as u64 * SEND_DEV_BUCKET_US)
+    }
 }
 
 /// The values of one host for the table.
@@ -140,4 +184,22 @@ pub struct DetailSnapshot {
     pub id: HostId,
     /// The last 600 completed probes, the oldest first. `None` is a lost probe.
     pub history: Vec<(SystemTime, Option<u32>)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_dev_percentiles() {
+        let mut diag = Diag::default();
+        assert_eq!(diag.send_dev_percentile_us(50.0), None);
+        diag.send_dev[0] = 98;
+        diag.send_dev[3] = 1;
+        diag.send_dev[SEND_DEV_BUCKETS - 1] = 1;
+        assert_eq!(diag.send_dev_percentile_us(50.0), Some(100));
+        assert_eq!(diag.send_dev_percentile_us(98.0), Some(100));
+        assert_eq!(diag.send_dev_percentile_us(99.0), Some(400));
+        assert_eq!(diag.send_dev_percentile_us(100.0), Some(6400));
+    }
 }
