@@ -1,7 +1,7 @@
 ---
 id: P03
 title: M2 GUI core
-status: in_progress
+status: done
 ---
 
 ## Goal
