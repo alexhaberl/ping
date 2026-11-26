@@ -565,6 +565,86 @@ pub struct TableOutput {
     pub selection_changed: bool,
     /// The user selected an action in the context menu.
     pub action: Option<RowAction>,
+    /// The user changed the visible columns or their order.
+    pub columns_changed: bool,
+}
+
+/// Shows `column`, or hides it. The State column is always visible, because the table must
+/// show the state of each host.
+pub fn set_visible(columns: &mut Vec<Column>, column: Column, visible: bool) {
+    let present = columns.contains(&column);
+    if visible && !present {
+        columns.push(column);
+    } else if !visible && present && column != Column::State {
+        columns.retain(|c| *c != column);
+    }
+}
+
+/// Moves a visible column by `delta` positions. A move past the start or the end stops there.
+pub fn move_column(columns: &mut [Column], column: Column, delta: isize) {
+    let Some(from) = columns.iter().position(|c| *c == column) else {
+        return;
+    };
+    let to = (from as isize + delta).clamp(0, columns.len() as isize - 1) as usize;
+    let item = columns[from];
+    if from < to {
+        columns.copy_within(from + 1..=to, from);
+    } else {
+        columns.copy_within(to..from, to + 1);
+    }
+    columns[to] = item;
+}
+
+/// The items of the column menu: the visible columns in their order with buttons to move
+/// and hide them, then the hidden columns. Returns true if the columns changed.
+fn column_menu_items(ui: &mut Ui, columns: &mut Vec<Column>) -> bool {
+    let mut change: Option<(Column, i8)> = None;
+    ui.label(egui::RichText::new("Visible columns").strong());
+    let count = columns.len();
+    for (index, &column) in columns.iter().enumerate() {
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(index > 0, egui::Button::new("Up").small())
+                .clicked()
+            {
+                change = Some((column, -1));
+            }
+            if ui
+                .add_enabled(index + 1 < count, egui::Button::new("Down").small())
+                .clicked()
+            {
+                change = Some((column, 1));
+            }
+            let fixed = column == Column::State;
+            let hide = ui
+                .add_enabled(!fixed, egui::Button::new("Hide").small())
+                .on_disabled_hover_text("The State column is always visible.");
+            if hide.clicked() {
+                change = Some((column, 0));
+            }
+            ui.label(column.header());
+        });
+    }
+    let hidden: Vec<Column> = Column::ALL
+        .into_iter()
+        .filter(|c| !columns.contains(c))
+        .collect();
+    if !hidden.is_empty() {
+        ui.separator();
+        ui.label(egui::RichText::new("Hidden columns").strong());
+        for column in hidden {
+            if ui.button(format!("Show {}", column.header())).clicked() {
+                change = Some((column, 2));
+            }
+        }
+    }
+    match change {
+        Some((column, 0)) => set_visible(columns, column, false),
+        Some((column, 2)) => set_visible(columns, column, true),
+        Some((column, delta)) => move_column(columns, column, delta.into()),
+        None => return false,
+    }
+    true
 }
 
 /// The host table with its view state.
@@ -655,7 +735,8 @@ impl Table {
         let now = SystemTime::now();
 
         let mut builder = TableBuilder::new(ui)
-            .id_salt("hosts")
+            // The widths belong to one set of columns. A new set gets new widths.
+            .id_salt(("hosts", &self.columns))
             .striped(true)
             .resizable(true)
             .sense(Sense::click())
@@ -665,6 +746,7 @@ impl Table {
         }
 
         let mut clicked_header = None;
+        let mut pending_columns: Option<Vec<Column>> = None;
         let mut clicked_row = None;
         let mut right_clicked = None;
         let mut action = None;
@@ -681,9 +763,19 @@ impl Table {
             .header(row_height, |mut header| {
                 for &column in columns.iter() {
                     header.col(|ui| {
-                        if header_cell(ui, column, *sort).clicked() {
+                        let response = header_cell(ui, column, *sort);
+                        if response.clicked() {
                             clicked_header = Some(column);
                         }
+                        response.context_menu(|ui| {
+                            // The table of this frame keeps its columns. The change applies
+                            // in the next frame.
+                            let mut changed =
+                                pending_columns.clone().unwrap_or_else(|| columns.clone());
+                            if column_menu_items(ui, &mut changed) {
+                                pending_columns = Some(changed);
+                            }
+                        });
                     });
                 }
             })
@@ -738,10 +830,25 @@ impl Table {
             self.selection.click(id, Modifiers::NONE, &self.view.ids);
             changed = true;
         }
+        let columns_changed = pending_columns.is_some();
+        if let Some(columns) = pending_columns {
+            self.columns = columns;
+        }
         TableOutput {
             selection_changed: changed,
             action,
+            columns_changed,
         }
+    }
+
+    /// Returns the keys of the visible columns, for `ui.columns`.
+    pub fn column_keys(&self) -> Vec<String> {
+        self.columns.iter().map(|c| c.key().to_owned()).collect()
+    }
+
+    /// Shows the column menu. Returns true if the columns changed.
+    pub fn column_menu(&mut self, ui: &mut Ui) -> bool {
+        column_menu_items(ui, &mut self.columns)
     }
 
     /// Returns the selected hosts in the order of the table.
@@ -1446,5 +1553,46 @@ mod order_tests {
         table.view.ids = [4, 2, 9].map(HostId).to_vec();
         table.selection.ids = [9, 4, 7, 1].map(HostId).into_iter().collect();
         assert_eq!(table.selected_in_order(), [4, 9, 1, 7].map(HostId));
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn show_hide_and_move_columns() {
+        let mut columns = vec![Column::State, Column::Target, Column::Rtt];
+        set_visible(&mut columns, Column::Jitter, true);
+        set_visible(&mut columns, Column::Jitter, true);
+        assert_eq!(
+            columns,
+            [Column::State, Column::Target, Column::Rtt, Column::Jitter]
+        );
+        set_visible(&mut columns, Column::Target, false);
+        set_visible(&mut columns, Column::State, false);
+        assert_eq!(
+            columns,
+            [Column::State, Column::Rtt, Column::Jitter],
+            "State stays"
+        );
+        move_column(&mut columns, Column::Jitter, -2);
+        assert_eq!(columns, [Column::Jitter, Column::State, Column::Rtt]);
+        move_column(&mut columns, Column::Jitter, 5);
+        assert_eq!(columns, [Column::State, Column::Rtt, Column::Jitter]);
+        move_column(&mut columns, Column::Rtt, -1);
+        assert_eq!(columns, [Column::Rtt, Column::State, Column::Jitter]);
+        move_column(&mut columns, Column::Late, 1);
+        assert_eq!(columns.len(), 3);
+    }
+
+    #[test]
+    fn column_keys_round_trip() {
+        let mut table = Table::new(&[]);
+        set_visible(&mut table.columns, Column::ReplyTtl, true);
+        move_column(&mut table.columns, Column::ReplyTtl, -100);
+        let keys = table.column_keys();
+        assert_eq!(keys[0], "reply_ttl");
+        assert_eq!(Table::new(&keys).columns, table.columns);
     }
 }

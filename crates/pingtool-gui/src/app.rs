@@ -39,6 +39,9 @@ pub fn icon() -> egui::IconData {
     }
 }
 
+/// The smallest and the largest zoom factor. The limits of `ui.zoom` in `Settings::validate`.
+const ZOOM: (f32, f32) = (0.5, 3.0);
+
 /// Time between the last change of the host list and the write of `hosts.csv`.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 
@@ -166,6 +169,8 @@ pub struct App {
     settings_dialog: SettingsDialog,
     settings_file: Option<PathBuf>,
     settings_broken: bool,
+    /// The zoom factor that the app gave to egui last.
+    applied_zoom: f32,
 }
 
 impl App {
@@ -194,6 +199,8 @@ impl App {
         app.hosts_file = hosts_file;
         app.settings_file = settings_file;
         app.settings_broken = settings_broken;
+        // The saved zoom applies from the first frame, without a write of the settings.
+        cc.egui_ctx.set_zoom_factor(app.settings.ui.zoom);
         app.notices = notices;
         app.quit_after = quit_after.map(Duration::from_secs_f64);
         if let Some(column) = sort {
@@ -215,6 +222,7 @@ impl App {
 
     fn without_engine(settings: Settings) -> Self {
         let table = Table::new(&settings.ui.columns);
+        let zoom = settings.ui.zoom;
         Self {
             engine: None,
             start_error: None,
@@ -245,6 +253,7 @@ impl App {
             settings_dialog: SettingsDialog::default(),
             settings_file: None,
             settings_broken: false,
+            applied_zoom: zoom,
         }
     }
 
@@ -284,6 +293,7 @@ impl App {
         }
         let stale = self.engine_stale();
         self.save_when_due(ui.ctx());
+        self.zoom(ui.ctx());
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             self.focus_filter = true;
         }
@@ -331,6 +341,9 @@ impl App {
             if let Some(action) = output.action {
                 self.act(ui.ctx(), action);
             }
+            if output.columns_changed {
+                self.save_view();
+            }
         });
 
         if let Some(hosts) = self.add_dialog.show(ui) {
@@ -375,6 +388,26 @@ impl App {
                     }
                 });
                 ui.menu_button("View", |ui| {
+                    ui.menu_button("Columns", |ui| {
+                        if self.table.column_menu(ui) {
+                            self.save_view();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Zoom {:.0} %", self.settings.ui.zoom * 100.0));
+                        if ui.small_button("Smaller").clicked() {
+                            self.settings.ui.zoom = (self.settings.ui.zoom - 0.1).max(ZOOM.0);
+                        }
+                        if ui.small_button("Larger").clicked() {
+                            self.settings.ui.zoom = (self.settings.ui.zoom + 0.1).min(ZOOM.1);
+                        }
+                        if ui.small_button("100 %").clicked() {
+                            self.settings.ui.zoom = 1.0;
+                        }
+                    })
+                    .response
+                    .on_hover_text("Ctrl+plus, Ctrl+minus, and Ctrl+0 also change the zoom.");
+                    ui.separator();
                     ui.checkbox(&mut self.show_detail, "Detail panel");
                     ui.checkbox(&mut self.show_events, "Event panel");
                     ui.separator();
@@ -532,6 +565,36 @@ impl App {
         if let Some(undo) = self.undo.take() {
             self.send(Command::Add(undo.hosts));
         }
+    }
+
+    /// Gives the zoom of the settings to egui, or takes the zoom of the keys of egui into the
+    /// settings and saves it.
+    fn zoom(&mut self, ctx: &egui::Context) {
+        if (self.settings.ui.zoom - self.applied_zoom).abs() > f32::EPSILON {
+            // The settings dialog or the View menu changed the zoom.
+            ctx.set_zoom_factor(self.settings.ui.zoom);
+            self.applied_zoom = self.settings.ui.zoom;
+            self.save_view();
+            return;
+        }
+        let current = ctx.zoom_factor();
+        if (current - self.applied_zoom).abs() > f32::EPSILON {
+            // Ctrl+plus, Ctrl+minus, or Ctrl+0 changed the zoom.
+            let zoom = current.clamp(ZOOM.0, ZOOM.1);
+            if (zoom - current).abs() > f32::EPSILON {
+                ctx.set_zoom_factor(zoom);
+            }
+            self.settings.ui.zoom = zoom;
+            self.applied_zoom = zoom;
+            self.save_view();
+        }
+    }
+
+    /// Writes the columns and the zoom to `settings.toml`.
+    fn save_view(&mut self) {
+        let mut settings = self.settings.clone();
+        settings.ui.columns = self.table.column_keys();
+        self.apply_settings(settings);
     }
 
     /// Uses new settings at once and writes them to `settings.toml`.
@@ -1170,6 +1233,51 @@ mod tests {
         assert!(pingtool_core::config::load_settings(&paths.settings()).is_ok());
         assert!(!app.settings_broken);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn columns_and_zoom_are_saved_and_used_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pingtool-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = pingtool_core::config::Paths::under(&dir);
+        let mut app = App::without_engine(Settings::default());
+        app.settings_file = Some(paths.settings());
+
+        crate::table::set_visible(&mut app.table.columns, Column::Jitter, true);
+        crate::table::move_column(&mut app.table.columns, Column::Jitter, -100);
+        crate::table::set_visible(&mut app.table.columns, Column::Reason, false);
+        app.save_view();
+
+        // Ctrl+plus in egui changes the zoom factor of the context.
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(1.25);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        assert_eq!(app.settings.ui.zoom, 1.25);
+
+        let loaded = pingtool_core::config::load_settings(&paths.settings()).unwrap();
+        assert_eq!(loaded.ui.zoom, 1.25);
+        assert_eq!(loaded.ui.columns[0], "jitter");
+        assert!(!loaded.ui.columns.contains(&"reason".to_owned()));
+        let restarted = App::without_engine(loaded);
+        assert_eq!(restarted.table.columns, app.table.columns);
+        assert_eq!(restarted.applied_zoom, 1.25);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zoom_from_the_keys_stays_in_the_limits() {
+        let mut app = App::without_engine(Settings::default());
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(9.0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        assert_eq!(app.settings.ui.zoom, 3.0);
+        // egui applies a new zoom factor in the next frame.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        assert_eq!(ctx.zoom_factor(), 3.0);
+        assert_eq!(app.settings.ui.zoom, 3.0);
     }
 
     #[test]
