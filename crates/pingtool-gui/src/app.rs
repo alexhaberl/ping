@@ -250,7 +250,8 @@ impl App {
     }
 
     fn without_engine(settings: Settings) -> Self {
-        let table = Table::new(&settings.ui.columns);
+        let mut table = Table::new(&settings.ui.columns);
+        table.widths = settings.ui.column_widths.clone();
         let zoom = settings.ui.zoom;
         let applied_theme = settings.ui.theme;
         Self {
@@ -381,7 +382,7 @@ impl App {
             if let Some(action) = output.action {
                 self.act(ui.ctx(), action);
             }
-            if output.columns_changed {
+            if output.columns_changed || output.widths_changed {
                 self.save_view();
             }
         });
@@ -812,10 +813,11 @@ impl App {
         }
     }
 
-    /// Writes the columns and the zoom to `settings.toml`.
+    /// Writes the columns, their widths, and the zoom to `settings.toml`.
     fn save_view(&mut self) {
         let mut settings = self.settings.clone();
         settings.ui.columns = self.table.column_keys();
+        settings.ui.column_widths = self.table.widths.clone();
         self.apply_settings(settings);
     }
 
@@ -1468,6 +1470,7 @@ mod tests {
         crate::table::set_visible(&mut app.table.columns, Column::Jitter, true);
         crate::table::move_column(&mut app.table.columns, Column::Jitter, -100);
         crate::table::set_visible(&mut app.table.columns, Column::Reason, false);
+        app.table.widths.insert("target".into(), 150.0);
         app.save_view();
 
         // Ctrl+plus in egui changes the zoom factor of the context.
@@ -1481,8 +1484,10 @@ mod tests {
         assert_eq!(loaded.ui.zoom, 1.25);
         assert_eq!(loaded.ui.columns[0], "jitter");
         assert!(!loaded.ui.columns.contains(&"reason".to_owned()));
-        let restarted = App::without_engine(loaded);
+        let restarted = App::without_engine(loaded.clone());
         assert_eq!(restarted.table.columns, app.table.columns);
+        assert_eq!(loaded.ui.column_widths.get("target"), Some(&150.0));
+        assert_eq!(restarted.table.widths, app.table.widths);
         assert_eq!(restarted.applied_zoom, 1.25);
         let _ = std::fs::remove_dir_all(&dir);
     }

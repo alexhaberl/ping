@@ -5,7 +5,7 @@
 //! [`HostId`], so it stays through sorts, filters, and snapshots.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::time::SystemTime;
@@ -24,6 +24,7 @@ use crate::semantics;
 pub enum Column {
     State,
     Target,
+    TargetIp,
     Label,
     Ip,
     Name,
@@ -51,9 +52,10 @@ pub enum Column {
 
 impl Column {
     /// All columns in the default order.
-    pub const ALL: [Column; 25] = [
+    pub const ALL: [Column; 26] = [
         Column::State,
         Column::Target,
+        Column::TargetIp,
         Column::Label,
         Column::Ip,
         Column::Name,
@@ -84,6 +86,7 @@ impl Column {
         match self {
             Column::State => "state",
             Column::Target => "target",
+            Column::TargetIp => "target_ip",
             Column::Label => "label",
             Column::Ip => "ip",
             Column::Name => "name",
@@ -120,6 +123,7 @@ impl Column {
         match self {
             Column::State => "State",
             Column::Target => "Target",
+            Column::TargetIp => "Target / IP",
             Column::Label => "Label",
             Column::Ip => "IP",
             Column::Name => "Name (reverse DNS)",
@@ -157,6 +161,7 @@ impl Column {
             self,
             Column::State
                 | Column::Target
+                | Column::TargetIp
                 | Column::Label
                 | Column::Ip
                 | Column::Name
@@ -167,20 +172,136 @@ impl Column {
         )
     }
 
-    /// Returns the start width of the column in points.
-    fn width(self) -> f32 {
+    /// Returns the largest start width of a text column in points. The user can make the
+    /// column wider. A longer text is cut, and its tooltip shows all of it.
+    fn max_fit(self) -> f32 {
         match self {
-            Column::State => 120.0,
-            Column::Target => 200.0,
-            Column::Label | Column::Name => 160.0,
-            Column::Ip => 130.0,
-            Column::Reason => 260.0,
-            Column::Spark => 96.0,
-            Column::StateSince => 90.0,
-            Column::Df => 40.0,
-            _ => 80.0,
+            Column::Target | Column::TargetIp => 240.0,
+            Column::Ip => 280.0,
+            Column::Label | Column::Name => 200.0,
+            _ => f32::INFINITY,
         }
     }
+
+    /// Returns the widest value of a column with values of a known size, in the monospace
+    /// font. The start width of the column fits it.
+    fn template(self) -> Option<&'static str> {
+        match self {
+            Column::Rtt
+            | Column::Avg10
+            | Column::Min
+            | Column::Max
+            | Column::Avg
+            | Column::Jitter
+            | Column::Interval
+            | Column::Timeout
+            | Column::Size => Some("00000"),
+            Column::Loss => Some("100.0"),
+            Column::Sent | Column::Received | Column::Lost | Column::Late => Some("000000"),
+            Column::Ttl | Column::ReplyTtl => Some("000"),
+            Column::Df => Some("off"),
+            _ => None,
+        }
+    }
+
+    /// Reports whether the values use the monospace font, so that the digits line up.
+    fn monospace(self) -> bool {
+        self.numeric() || self == Column::Ip || self == Column::Df
+    }
+}
+
+/// Width of the "Last 30" column at the start, in points.
+const SPARK_WIDTH: f32 = 110.0;
+/// Smallest width of a column, in points.
+const MIN_WIDTH: f32 = 32.0;
+/// Space that a cell adds to its content, in points.
+const CELL_PAD: f32 = 10.0;
+/// Width that the Reason column keeps when the text columns get smaller, in points.
+const REASON_MIN: f32 = 120.0;
+/// Smallest start width of a name column in a narrow window, in points.
+const TEXT_MIN: f32 = 100.0;
+
+/// Returns the text of the column "Target / IP" and the address for its tooltip.
+///
+/// A target that is an IP address shows once and has no tooltip. A name shows with the
+/// resolved address in the tooltip.
+pub fn target_ip(row: &RowSnapshot) -> (&str, Option<IpAddr>) {
+    if row.target.parse::<IpAddr>().is_ok() {
+        (&row.target, None)
+    } else {
+        (&row.target, row.addr)
+    }
+}
+
+/// Returns the width of `text` in `font` in points.
+fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
+}
+
+/// Returns the start width of `column`: the header with the sort triangle, or the widest
+/// value, plus the cell padding.
+///
+/// The function measures text. Call it only when the columns or the hosts change, never
+/// for each snapshot.
+fn fit_width(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> f32 {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    let text_height = ui.text_style_height(&egui::TextStyle::Body);
+    let triangle = text_height * 0.45 + 4.0 + ui.spacing().item_spacing.x;
+    let header = text_width(ui, column.header(), body.clone()) + triangle;
+    let content = match column {
+        Column::State => {
+            let label = semantics::REGISTRY
+                .iter()
+                .map(|look| text_width(ui, look.label, body.clone()))
+                .fold(0.0, f32::max);
+            semantics::shape_size(text_height) + crate::theme::GAP_SHAPE + label
+        }
+        Column::Spark => SPARK_WIDTH - CELL_PAD,
+        Column::Reason => 0.0,
+        Column::StateSince => text_width(ui, "59 min", body.clone()),
+        Column::Target | Column::TargetIp | Column::Label | Column::Name => {
+            let cap = column.max_fit();
+            let mut widest: f32 = 0.0;
+            for row in rows {
+                let text = match column {
+                    Column::Label => row.label.as_deref().unwrap_or(format::MISSING),
+                    Column::Name => row.rev_name.as_deref().unwrap_or(format::MISSING),
+                    _ => &row.target,
+                };
+                widest = widest.max(text_width(ui, text, body.clone()));
+                if widest >= cap {
+                    break;
+                }
+            }
+            widest
+        }
+        Column::Ip => {
+            let cap = column.max_fit();
+            let mut widest = text_width(ui, "000.000.000.000", mono.clone());
+            let mut buf = String::new();
+            for addr in rows.iter().filter_map(|r| r.addr) {
+                buf.clear();
+                let _ = write!(buf, "{addr}");
+                widest = widest.max(text_width(ui, &buf, mono.clone()));
+                if widest >= cap {
+                    break;
+                }
+            }
+            widest
+        }
+        _ => column
+            .template()
+            .map_or(0.0, |t| text_width(ui, t, mono.clone())),
+    };
+    (header.max(content) + CELL_PAD)
+        .min(column.max_fit() + CELL_PAD)
+        .max(MIN_WIDTH)
+        .ceil()
 }
 
 /// Returns the columns for the keys of `ui.columns`. An unknown key is ignored. If no key
@@ -295,7 +416,9 @@ pub fn compare(a: &RowSnapshot, b: &RowSnapshot, sort: Sort) -> Ordering {
     let num = |x: u64, y: u64| missing_last(Some(x), Some(y), asc);
     match sort.column {
         Column::State => num(a.state.severity().into(), b.state.severity().into()),
-        Column::Target => text_missing_last(Some(&a.target), Some(&b.target), asc),
+        Column::Target | Column::TargetIp => {
+            text_missing_last(Some(&a.target), Some(&b.target), asc)
+        }
         Column::Label => text_missing_last(a.label.as_deref(), b.label.as_deref(), asc),
         Column::Ip => missing_last(a.addr.map(ip_key), b.addr.map(ip_key), asc),
         Column::Name => text_missing_last(a.rev_name.as_deref(), b.rev_name.as_deref(), asc),
@@ -567,6 +690,8 @@ pub struct TableOutput {
     pub action: Option<RowAction>,
     /// The user changed the visible columns or their order.
     pub columns_changed: bool,
+    /// The user changed a column width, or fitted a column.
+    pub widths_changed: bool,
 }
 
 /// Shows `column`, or hides it. The State column is always visible, because the table must
@@ -664,8 +789,26 @@ pub struct Table {
     pub columns: Vec<Column>,
     /// Row height setting.
     pub density: pingtool_core::model::Density,
+    /// Widths that the user set, by column key. A column without an entry gets its fit.
+    pub widths: BTreeMap<String, f32>,
+    /// The fitted start widths of `columns`, and the columns and the host count they are for.
+    fit: Fit,
+    /// A new value gives the table new start widths: the user widths and the fits.
+    generation: u64,
     seq_of_selection_check: u64,
     buf: String,
+}
+
+/// The cached start widths of the columns.
+#[derive(Debug, Default)]
+struct Fit {
+    columns: Vec<Column>,
+    rows: usize,
+    widths: Vec<f32>,
+    /// The width of each header, the smallest width when the table is too wide.
+    mins: Vec<f32>,
+    /// The start widths that the table got last.
+    starts: Vec<f32>,
 }
 
 impl Table {
@@ -679,6 +822,9 @@ impl Table {
             selection: Selection::default(),
             columns: columns_from_keys(column_keys),
             density: pingtool_core::model::Density::Normal,
+            widths: BTreeMap::new(),
+            fit: Fit::default(),
+            generation: 0,
             seq_of_selection_check: 0,
             buf: String::with_capacity(64),
         }
@@ -737,16 +883,33 @@ impl Table {
         let dark = ui.visuals().dark_mode;
         let now = SystemTime::now();
 
+        self.update_fit(ui, snapshot);
+        let starts = self.start_widths(ui.available_width(), ui.spacing().item_spacing.x);
+        if starts != self.fit.starts {
+            // The window, the columns, the hosts, or a user width changed the start widths.
+            if !self.fit.starts.is_empty() {
+                self.generation += 1;
+            }
+            self.fit.starts = starts.clone();
+        }
         let mut builder = TableBuilder::new(ui)
-            // The widths belong to one set of columns. A new set gets new widths.
-            .id_salt(("hosts", &self.columns))
+            // The widths belong to one set of columns and one generation of start widths.
+            // A new set or a new generation gets new widths.
+            .id_salt(("hosts", &self.columns, self.generation))
             .striped(true)
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
-        for column in &self.columns {
-            builder = builder.column(Width::initial(column.width()).at_least(32.0).clip(true));
+        for (column, &start) in self.columns.iter().zip(&starts) {
+            builder = builder.column(match column {
+                // The State column never changes its width.
+                Column::State => Width::exact(start).resizable(false),
+                Column::Reason => Width::remainder().at_least(MIN_WIDTH * 2.0).clip(true),
+                _ => Width::initial(start).at_least(MIN_WIDTH).clip(true),
+            });
         }
+        let mut measured = vec![0.0f32; self.columns.len()];
+        let mut fit_request: Option<Option<Column>> = None;
 
         let mut clicked_header = None;
         let mut pending_columns: Option<Vec<Column>> = None;
@@ -764,13 +927,25 @@ impl Table {
         } = self;
         builder
             .header(row_height, |mut header| {
-                for &column in columns.iter() {
+                for (i, &column) in columns.iter().enumerate() {
                     header.col(|ui| {
+                        measured[i] = ui.max_rect().width();
                         let response = header_cell(ui, column, *sort);
                         if response.clicked() {
                             clicked_header = Some(column);
                         }
                         response.context_menu(|ui| {
+                            if column != Column::State && column != Column::Reason {
+                                if ui.button("Fit column").clicked() {
+                                    fit_request = Some(Some(column));
+                                    ui.close();
+                                }
+                                if ui.button("Fit all columns").clicked() {
+                                    fit_request = Some(None);
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
                             // The table of this frame keeps its columns. The change applies
                             // in the next frame.
                             let mut changed =
@@ -833,6 +1008,31 @@ impl Table {
             self.selection.click(id, Modifiers::NONE, &self.view.ids);
             changed = true;
         }
+        let mut widths_changed = false;
+        // A resize ends when the user releases the pointer. Then the new width is kept.
+        if pending_columns.is_none() && !ui.input(|i| i.pointer.any_down()) {
+            for (i, &column) in self.columns.iter().enumerate() {
+                let width = measured[i].round();
+                let resizable = column != Column::State && column != Column::Reason;
+                if resizable && width > 0.0 && (width - starts[i]).abs() > 0.5 {
+                    self.widths.insert(column.key().to_owned(), width);
+                    widths_changed = true;
+                }
+            }
+        }
+        match fit_request {
+            Some(Some(column)) => {
+                self.widths.remove(column.key());
+                self.generation += 1;
+                widths_changed = true;
+            }
+            Some(None) => {
+                self.widths.clear();
+                self.generation += 1;
+                widths_changed = true;
+            }
+            None => {}
+        }
         let columns_changed = pending_columns.is_some();
         if let Some(columns) = pending_columns {
             self.columns = columns;
@@ -841,7 +1041,100 @@ impl Table {
             selection_changed: changed,
             action,
             columns_changed,
+            widths_changed,
         }
+    }
+
+    /// Measures the start widths again if the columns or the number of hosts changed.
+    ///
+    /// The values of a snapshot never change the widths, so the columns do not move while
+    /// the hosts are pinged. If a column without a user width needs more space for new
+    /// hosts, the table gets new start widths.
+    fn update_fit(&mut self, ui: &Ui, snapshot: &Snapshot) {
+        if self.fit.columns == self.columns && self.fit.rows == snapshot.rows.len() {
+            return;
+        }
+        let widths: Vec<f32> = self
+            .columns
+            .iter()
+            .map(|&column| fit_width(ui, column, &snapshot.rows))
+            .collect();
+        let mins: Vec<f32> = self
+            .columns
+            .iter()
+            .map(|&column| {
+                let header = fit_width(ui, column, &[]);
+                match column {
+                    Column::Target | Column::TargetIp | Column::Label | Column::Name => {
+                        header.max(TEXT_MIN)
+                    }
+                    _ => header,
+                }
+            })
+            .collect();
+        let starts = std::mem::take(&mut self.fit.starts);
+        self.fit = Fit {
+            columns: self.columns.clone(),
+            rows: snapshot.rows.len(),
+            widths,
+            mins,
+            starts,
+        };
+    }
+
+    /// Returns the start widths of all columns for a table of `available` points.
+    ///
+    /// If the columns do not fit, the text columns without a user width get smaller, down
+    /// to the width of their header. The table has no horizontal scroll bar, and the
+    /// Reason column gets the remaining space.
+    fn start_widths(&self, available: f32, spacing: f32) -> Vec<f32> {
+        let mut starts: Vec<f32> = (0..self.columns.len())
+            .map(|i| self.start_width(i))
+            .collect();
+        let shrinkable = |i: usize| {
+            let column = self.columns[i];
+            column.max_fit().is_finite() && !self.widths.contains_key(column.key())
+        };
+        let reason = if self.columns.contains(&Column::Reason) {
+            REASON_MIN
+        } else {
+            0.0
+        };
+        let used: f32 = self
+            .columns
+            .iter()
+            .zip(&starts)
+            .filter(|(c, _)| **c != Column::Reason)
+            .map(|(_, w)| w + spacing)
+            .sum::<f32>()
+            + reason;
+        let excess = used - available;
+        let room: f32 = (0..starts.len())
+            .filter(|&i| shrinkable(i))
+            .map(|i| (starts[i] - self.fit.mins[i]).max(0.0))
+            .sum();
+        if excess > 0.0 && room > 0.0 {
+            let share = (excess / room).min(1.0);
+            for (i, start) in starts.iter_mut().enumerate() {
+                if shrinkable(i) {
+                    let room = (*start - self.fit.mins[i]).max(0.0);
+                    *start = (*start - room * share).floor();
+                }
+            }
+        }
+        starts
+    }
+
+    /// Returns the start width of the column at `index`: the width of the user, or the fit.
+    fn start_width(&self, index: usize) -> f32 {
+        let column = self.columns[index];
+        let fit = self.fit.widths[index];
+        if column == Column::State || column == Column::Reason {
+            return fit;
+        }
+        self.widths
+            .get(column.key())
+            .map_or(fit, |w| w.clamp(MIN_WIDTH, 2000.0))
     }
 
     /// Returns the keys of the visible columns, for `ui.columns`.
@@ -907,6 +1200,23 @@ fn context_menu(ui: &mut Ui, count: usize) -> Option<RowAction> {
 /// Draws a header cell: the name of the column and a triangle for the sort direction.
 fn header_cell(ui: &mut Ui, column: Column, sort: Sort) -> egui::Response {
     let sorted = sort.column == column;
+    let palette = crate::theme::palette(ui.visuals().dark_mode);
+    let cell = ui.max_rect().expand2(0.5 * ui.spacing().item_spacing);
+    ui.painter().rect_filled(cell, 0.0, palette.header);
+    ui.painter().hline(
+        cell.x_range(),
+        cell.bottom() - 0.5,
+        egui::Stroke::new(crate::theme::STROKE, palette.border),
+    );
+    // The header is centered over the column, with the sort triangle after the name.
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let triangle_space = if sorted {
+        ui.text_style_height(&egui::TextStyle::Body) * 0.45 + 4.0 + ui.spacing().item_spacing.x
+    } else {
+        0.0
+    };
+    let used = text_width(ui, column.header(), body) + triangle_space;
+    ui.add_space(((ui.available_width() - used) / 2.0).max(0.0));
     let response = ui.add(
         egui::Label::new(egui::RichText::new(column.header()).strong())
             .sense(if column.sortable() {
@@ -949,7 +1259,7 @@ fn header_cell(ui: &mut Ui, column: Column, sort: Sort) -> egui::Response {
 }
 
 /// Shows `text` right-aligned.
-fn right(ui: &mut Ui, text: &str) {
+fn right(ui: &mut Ui, text: egui::RichText) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.label(text);
     });
@@ -990,9 +1300,26 @@ fn cell(
             let age = now.duration_since(row.state_since).unwrap_or_default();
             semantics::relative_age(age.as_secs(), buf);
             let since = row.state_since;
-            ui.label(buf.as_str()).on_hover_ui(|ui| {
-                ui.label(format::rfc3339_local(since));
+            ui.centered_and_justified(|ui| {
+                ui.label(buf.as_str()).on_hover_ui(|ui| {
+                    ui.label(format::rfc3339_local(since));
+                });
             });
+            return;
+        }
+        Column::TargetIp => {
+            let (text, addr) = target_ip(row);
+            let text = if addr.is_none() && row.addr.is_some() {
+                egui::RichText::new(text).monospace()
+            } else {
+                egui::RichText::new(text)
+            };
+            let response = ui.add(egui::Label::new(text).truncate());
+            if let Some(addr) = addr {
+                response.on_hover_ui(|ui| {
+                    ui.label(format!("{} - IP {addr}", row.target));
+                });
+            }
             return;
         }
         Column::Target => buf.push_str(&row.target),
@@ -1048,10 +1375,15 @@ fn cell(
             None => buf.push_str(format::MISSING),
         },
     }
-    if column.numeric() {
-        right(ui, buf);
+    let text = if column.monospace() {
+        egui::RichText::new(buf.as_str()).monospace()
     } else {
-        ui.label(buf.as_str());
+        egui::RichText::new(buf.as_str())
+    };
+    if column.numeric() {
+        right(ui, text);
+    } else {
+        ui.add(egui::Label::new(text).truncate());
     }
 }
 
@@ -1543,6 +1875,116 @@ mod tests {
         }
         assert_eq!(table.view.order.len(), 2000);
         assert_eq!(snap.rows[table.view.order[0]].last_rtt_us, Some(0));
+    }
+
+    /// Draws `frames` frames of `snap` and returns the outputs.
+    fn draw(table: &mut Table, snap: &Snapshot, frames: usize) -> Vec<TableOutput> {
+        let ctx = egui::Context::default();
+        (0..frames)
+            .map(|_| {
+                let mut result = None;
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        result = Some(table.show(
+                            ui,
+                            snap,
+                            &StateSettings::default(),
+                            false,
+                            &HashSet::new(),
+                        ));
+                    });
+                });
+                output.textures_delta.clear();
+                result.unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn new_values_do_not_change_the_column_widths() {
+        let rows: Vec<_> = (1..=20u64)
+            .map(|i| row(i, &format!("10.0.0.{i}")))
+            .collect();
+        let mut table = Table::new(&[]);
+        table.widths.insert("target".into(), 150.0);
+        let first = draw(&mut table, &snapshot(1, rows.clone()), 3);
+        let (generation, fit) = (table.generation, table.fit.widths.clone());
+        let mut changed = rows;
+        for (i, r) in changed.iter_mut().enumerate() {
+            r.last_rtt_us = Some(1_234_567 * (i as u32 + 1));
+            r.sent = 999_999;
+            r.reason = Some("Destination Host Unreachable from 192.0.2.1".into());
+        }
+        let second = draw(&mut table, &snapshot(2, changed), 3);
+        assert_eq!(table.generation, generation);
+        assert_eq!(table.fit.widths, fit);
+        // The measured widths are the start widths, so no frame reports a change.
+        assert!(first.iter().chain(&second).all(|o| !o.widths_changed));
+        assert_eq!(table.widths.get("target"), Some(&150.0));
+    }
+
+    #[test]
+    fn a_longer_new_host_widens_a_fitted_column_only() {
+        let mut table = Table::new(&[]);
+        draw(&mut table, &snapshot(1, vec![row(1, "10.0.0.1")]), 1);
+        let generation = table.generation;
+        let target = table.fit.starts[1];
+        let long = row(2, "a-much-longer-host-name.example.net");
+        draw(
+            &mut table,
+            &snapshot(2, vec![row(1, "10.0.0.1"), long.clone()]),
+            1,
+        );
+        assert!(table.fit.starts[1] > target);
+        assert_eq!(table.generation, generation + 1);
+
+        // With a user width, the column keeps it and the table keeps its widths.
+        let mut table = Table::new(&[]);
+        table.widths.insert("target".into(), 120.0);
+        draw(&mut table, &snapshot(1, vec![row(1, "10.0.0.1")]), 1);
+        let generation = table.generation;
+        draw(&mut table, &snapshot(2, vec![row(1, "10.0.0.1"), long]), 1);
+        assert_eq!(table.generation, generation);
+        assert_eq!(table.start_width(1), 120.0);
+    }
+
+    #[test]
+    fn the_state_column_fits_the_longest_label_and_long_text_is_capped() {
+        let mut table = Table::new(&[]);
+        let long = "x".repeat(200);
+        draw(&mut table, &snapshot(1, vec![row(1, &long)]), 1);
+        let state = table.fit.widths[0];
+        assert!(state > MIN_WIDTH && state < 140.0, "{state}");
+        assert_eq!(table.fit.widths[1], Column::Target.max_fit() + CELL_PAD);
+    }
+
+    #[test]
+    fn text_columns_get_smaller_in_a_narrow_window_down_to_the_header() {
+        let long = row(1, "2001:db8:aaaa:bbbb:cccc:dddd:eeee:1");
+        let mut table = Table::new(&[]);
+        draw(&mut table, &snapshot(1, vec![long]), 1);
+        let wide = table.start_widths(10_000.0, 6.0);
+        let narrow = table.start_widths(700.0, 6.0);
+        let target = 1;
+        let ip = 2;
+        assert!(narrow[target] < wide[target]);
+        assert!(narrow[ip] < wide[ip]);
+        assert!(narrow[target] >= table.fit.mins[target] - 1.0);
+        // Columns with values of a known size keep their width.
+        assert_eq!(narrow[3], wide[3]);
+        // A user width is never changed.
+        table.widths.insert("ip".into(), 250.0);
+        assert_eq!(table.start_widths(700.0, 6.0)[ip], 250.0);
+    }
+
+    #[test]
+    fn target_ip_shows_an_ip_target_once() {
+        let ip = row(1, "192.0.2.7");
+        assert_eq!(target_ip(&ip), ("192.0.2.7", None));
+        let mut name = row(2, "sw01.example.net");
+        name.addr = Some("192.0.2.8".parse().unwrap());
+        assert_eq!(target_ip(&name), ("sw01.example.net", name.addr));
+        assert_eq!(Column::from_key("target_ip"), Some(Column::TargetIp));
     }
 }
 

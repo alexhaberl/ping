@@ -400,6 +400,8 @@ pub struct UiSettings {
     pub publish_ms: u32,
     /// Keys of the visible table columns, in their order.
     pub columns: Vec<String>,
+    /// Widths in points that the user gave to columns, by column key.
+    pub column_widths: std::collections::BTreeMap<String, f32>,
     /// GUI zoom factor.
     pub zoom: f32,
     /// Light, dark, or the theme of the system.
@@ -455,6 +457,7 @@ impl Default for UiSettings {
         Self {
             publish_ms: 250,
             columns: DEFAULT_COLUMNS.iter().map(|c| (*c).to_owned()).collect(),
+            column_widths: std::collections::BTreeMap::new(),
             zoom: 1.0,
             theme: ThemeMode::System,
             density: Density::Normal,

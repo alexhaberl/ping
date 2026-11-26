@@ -198,6 +198,7 @@ Global settings in `settings.toml`:
 | `resolve.unresolved_counts_as_lost` | false | Count a failed resolve as a lost probe |
 | `ui.publish_ms` | 250 | Snapshot interval |
 | `ui.columns` | see 7.3 | Visible columns and their order |
+| `ui.column_widths` | empty | Column widths in points that the user set, by column key |
 | `ui.zoom` | 1.0 | GUI zoom factor |
 | `ui.theme` | `system` | `system`, `light`, or `dark` |
 | `ui.density` | `normal` | Row height: `compact` 20, `normal` 23, `comfortable` 27 points |
@@ -538,6 +539,7 @@ Columns, in default order. The ones with "yes" are visible by default:
 |---|---|---|
 | State | yes | severity: DOWN, STALE, UNRESOLVED, DEGRADED, PENDING, UP, PAUSED |
 | Target | yes | natural order of the text |
+| Target / IP | no | natural order of the target |
 | Label | no | text |
 | IP | yes | numeric address |
 | Name (reverse DNS) | no | text |
@@ -554,6 +556,19 @@ Columns, in default order. The ones with "yes" are visible by default:
 | Interval, Timeout (ms) | no | number |
 | Size (bytes), TTL, DF | no | number |
 | Reply TTL | no | number |
+
+Layout:
+
+- Headers are centered. Numbers are right-aligned in the monospace font. IP addresses are left-aligned in the monospace font. Text is left-aligned. "State since" is centered.
+- The row height comes from `ui.density` (section 3.4).
+- The State column has a fixed width: the shape and the longest label of the registry. It does not change with the state.
+- Reason is the remainder column. The table has no horizontal scroll bar.
+- The other columns start with a fit: the header with the sort triangle, or the widest value, plus padding. Name columns fit the longest name, up to 240 points. Number columns fit a template, for example "00000".
+- The GUI measures the fit only when the columns or the number of hosts change. New values never change a width.
+- If the columns do not fit the window, the name columns without a user width get smaller, down to 100 points.
+- A width that the user drags is kept in `ui.column_widths`. "Fit column" and "Fit all columns" in the header menu remove the user width. A double click on a column border fits the column to the visible rows.
+- A cut text ends with "…". Its tooltip shows all of the text.
+- "Target / IP" shows an IP target once. For a name, the tooltip shows the address.
 
 Sort and filter:
 

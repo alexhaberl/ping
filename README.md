@@ -186,6 +186,7 @@ A key that is missing in the file has its default value.
 | `resolve.unresolved_counts_as_lost` | false | Count a failed lookup as a lost probe at each interval |
 | `ui.publish_ms` | 250 | Update interval of the window, 50 to 5000 |
 | `ui.columns` | see below | Visible columns, in their order |
+| `ui.column_widths` | empty | Column widths in points that you set, by column key. "Fit column" in the header menu removes a width |
 | `ui.zoom` | 1.0 | Zoom of the window, 0.5 to 3.0 |
 | `ui.theme` | `"system"` | `"system"`, `"light"`, or `"dark"`. View > Theme also sets it |
 | `ui.density` | `"normal"` | Row height of the table: `"compact"` 20, `"normal"` 23, `"comfortable"` 27 points |
@@ -193,12 +194,12 @@ A key that is missing in the file has its default value.
 
 The column keys are:
 
-    state, target, label, ip, name, rtt, avg10, min, max, avg, jitter, loss,
+    state, target, target_ip, label, ip, name, rtt, avg10, min, max, avg, jitter, loss,
     sent, received, lost, late, spark, state_since, reason, interval, timeout,
     size, ttl, df, reply_ttl
 
 The default is `["state", "target", "ip", "rtt", "avg10", "loss", "sent", "received", "lost", "spark", "state_since", "reason"]`.
-The State column is always visible.
+The State column is always visible. `target_ip` is the column "Target / IP": it shows an IP target once, and for a name it shows the address in the tooltip.
 
 In the mode `continuous`, a name can get a new address.
 pingtool then writes the event "Address changed from A to B", keeps the counters, and pings the new address.
