@@ -1,7 +1,7 @@
 ---
 id: F026
 title: Network namespace tests for loss, delay, unreachable and permission
-status: planned
+status: in_progress
 phase: P05
 tags: [test]
 decisions: [ADR-005]
@@ -20,3 +20,10 @@ Integration tests against a real kernel path with known loss and delay.
 ## Acceptance
 - Loss window is 10 % plus or minus 3 %. RTT is 20 ms plus or minus 1 ms.
 - Unreachable gives DOWN with an ICMP reason. Permission gives exit status 2 from pingtool-cli run.
+- Result on this machine (tests/netns/run-all.sh, no root):
+  - unreachable with datagram sockets: passed (prohibit, unreachable, TTL 1, DF over MTU 1280).
+  - unreachable with raw sockets (PINGTOOL_RAW=1): passed. This also tests the raw backend and its error path.
+  - permission: passed. pingtool-cli run stopped with exit status 2 and the text with ping_group_range and cap_net_raw.
+  - loss and delay: SKIPPED, because tc (iproute2) and sch_netem are not on this machine. The parsing and the limits of the script were tested with sample lines only.
+- Open: run loss_delay.sh once. The CI job netns loads sch_netem, permits user namespaces, and fails if a test skips. It needs a push of main, or tc and sch_netem on this machine.
+- In a new network namespace, ping_group_range is '1 0', and a user namespace cannot write '1 0' (group 1 is not mapped). The permission test uses the default and removes CAP_NET_RAW with setpriv.

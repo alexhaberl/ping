@@ -4,6 +4,7 @@
 # A reason in the checks is a basic regular expression for grep.
 #
 # Usage: tests/netns/unreachable.sh PINGTOOL_CLI
+#        PINGTOOL_RAW=1 tests/netns/unreachable.sh PINGTOOL_CLI
 #
 # The script needs no root. It makes a user and network namespace with unshare -rn, and a
 # second network namespace as a router. A veth pair connects the two namespaces:
@@ -44,8 +45,16 @@ fi
 
 # From here on, the script runs as root in its own user and network namespace.
 ip link set lo up
-# Only group 0 is mapped in this user namespace. The range can contain only mapped groups.
-echo "0 0" > /proc/sys/net/ipv4/ping_group_range
+# With PINGTOOL_RAW=1, the range stays "1 0" (the default of a new network namespace), so
+# pingtool uses raw sockets. Root in the user namespace has CAP_NET_RAW for this namespace.
+# Else only group 0 is mapped in this user namespace, and the range can contain only
+# mapped groups.
+if [ "${PINGTOOL_RAW:-}" = 1 ]; then
+    expected_mode="ICMP raw socket"
+else
+    echo "0 0" > /proc/sys/net/ipv4/ping_group_range
+    expected_mode="ICMP datagram socket"
+fi
 
 # The router is a second network namespace in the same user namespace.
 unshare -n sleep 60 &
@@ -80,8 +89,12 @@ run_case() {
     duration=$2
     shift 2
     printf '%s\n' "$hosts" > "$dir/hosts.csv"
-    "$cli" run --hosts "$dir/hosts.csv" --format jsonl --duration "$duration" > "$dir/events.jsonl"
-    cat "$dir/events.jsonl"
+    "$cli" run --hosts "$dir/hosts.csv" --format jsonl --duration "$duration" > "$dir/events.jsonl" 2> "$dir/err"
+    cat "$dir/err" "$dir/events.jsonl"
+    if ! grep -q "^$expected_mode" "$dir/err"; then
+        echo "FAILED: the backend is not \"$expected_mode\"" >&2
+        status=1
+    fi
     for case in "$@"; do
         target=${case%% *}
         rest=${case#* }

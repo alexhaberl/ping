@@ -83,3 +83,20 @@ jobs:
           name: ${{ matrix.binary }}-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
           if-no-files-found: error
+
+  netns:
+    name: network namespace tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Ubuntu 24.04 blocks user namespaces of unprivileged users with AppArmor.
+      - name: Permit user namespaces and load sch_netem
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo modprobe sch_netem
+      - run: cargo build --locked -p pingtool-cli
+      # A skipped test is a failure in CI.
+      - run: PINGTOOL_NETNS_STRICT=1 tests/netns/run-all.sh target/debug/pingtool-cli
