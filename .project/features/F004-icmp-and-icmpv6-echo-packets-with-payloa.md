@@ -1,7 +1,7 @@
 ---
 id: F004
 title: ICMP and ICMPv6 echo packets with payload token
-status: planned
+status: done
 phase: P02
 tags: [engine]
 decisions: [ADR-001]
@@ -20,4 +20,9 @@ Build echo requests into a reused buffer, and parse replies and embedded error p
 - No allocation per packet. No panic on a truncated buffer.
 
 ## Acceptance
-- Unit tests: checksum against known vectors, build and parse for IPv4 and IPv6, raw IPv4 with header, truncated buffers, embedded packets.
+- 17 unit tests pass for packet.rs.
+- Checksum: the RFC 1071 vector, a known echo request, the empty buffer, and odd lengths.
+- Build and parse for IPv4 and IPv6: layout of the token, truncated token, pattern wrap, reuse of the buffer.
+- Raw IPv4 with a header and with IP options. Truncated buffers of each length give an error and no panic.
+- Error messages with an embedded echo request for IPv4 (types 3 and 11) and IPv6 (types 1, 2, 3).
+- Added: set_send_time() writes the send time directly before the send, and error_text() gives the texts of ping.

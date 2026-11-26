@@ -4,7 +4,6 @@ Focus:
 - F002 CI with fmt, clippy, tests, Linux cross builds and ldd check
 
 Next:
-- F004 ICMP and ICMPv6 echo packets with payload token
 - F005 Host statistics and state machine
 - F006 Scheduler with epochs and a Clock trait
 - F007 Linux backend for echo with ping sockets and ppoll
