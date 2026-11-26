@@ -35,6 +35,9 @@ struct Cli {
     /// Close the window after this time in seconds, and log the number of frames. For tests.
     #[arg(long, value_name = "S", hide = true)]
     quit_after: Option<f64>,
+    /// Sort the table by the column with this key at the start, for example rtt. For tests.
+    #[arg(long, value_name = "KEY", hide = true)]
+    sort: Option<String>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -56,6 +59,14 @@ fn main() -> anyhow::Result<()> {
         hosts = parsed.hosts;
     }
 
+    let sort = match cli.sort.as_deref() {
+        None => None,
+        Some(key) => Some(
+            table::Column::from_key(key)
+                .ok_or_else(|| anyhow::anyhow!("--sort {key}: no column has this key"))?,
+        ),
+    };
+
     let options = eframe::NativeOptions {
         renderer: RENDERER,
         viewport: egui::ViewportBuilder::default()
@@ -69,7 +80,15 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "pingtool",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, hosts, cli.quit_after)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::App::new(
+                cc,
+                settings,
+                hosts,
+                cli.quit_after,
+                sort,
+            )))
+        }),
     )
     .map_err(|err| anyhow::anyhow!("The GUI did not start: {err}"))
 }

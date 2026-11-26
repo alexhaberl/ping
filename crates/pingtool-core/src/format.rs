@@ -52,6 +52,51 @@ pub fn rfc3339_utc(time: SystemTime) -> String {
     )
 }
 
+/// Returns `time` in the RFC 3339 format in local time with the UTC offset and
+/// milliseconds, for example `2026-11-26T14:03:11.204+01:00`.
+///
+/// On an operating system without a time zone function, the text is in UTC.
+pub fn rfc3339_local(time: SystemTime) -> String {
+    let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = since_epoch.as_secs() as i64;
+    let offset = utc_offset_s(secs);
+    let local = secs + offset;
+    let (year, month, day) = civil_from_days(local.div_euclid(86_400));
+    let rest = local.rem_euclid(86_400);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let offset_min = offset.abs() / 60;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}{sign}{:02}:{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60,
+        since_epoch.subsec_millis(),
+        offset_min / 60,
+        offset_min % 60
+    )
+}
+
+/// Returns the offset of the local time zone from UTC in seconds at the time `secs`.
+#[cfg(target_os = "linux")]
+pub fn utc_offset_s(secs: i64) -> i64 {
+    let time = secs as libc::time_t;
+    // SAFETY: All-zero bytes are a valid tm. localtime_r writes only into `tm` and is
+    // safe to call from several threads.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&time, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64
+    }
+}
+
+/// Returns the offset of the local time zone from UTC in seconds. Always 0 here.
+#[cfg(not(target_os = "linux"))]
+pub fn utc_offset_s(_secs: i64) -> i64 {
+    0
+}
+
 /// Returns the year, month, and day for a number of days since 1970-01-01.
 ///
 /// This is the algorithm `civil_from_days` of Howard Hinnant.
@@ -116,6 +161,26 @@ mod tests {
         let mut out = String::from("rtt ");
         rtt_ms(Some(1500), &mut out);
         assert_eq!(out, "rtt 1.50");
+    }
+
+    #[test]
+    fn rfc3339_local_has_the_offset_of_the_time_zone() {
+        let at = UNIX_EPOCH + Duration::from_secs(1_795_698_191) + Duration::from_millis(204);
+        let text = rfc3339_local(at);
+        assert_eq!(text.len(), "2026-11-26T13:03:11.204+00:00".len(), "{text}");
+        let offset = utc_offset_s(1_795_698_191);
+        let local = UNIX_EPOCH
+            + Duration::from_secs((1_795_698_191 + offset) as u64)
+            + Duration::from_millis(204);
+        // The date and time part is the UTC text of the local time.
+        assert_eq!(text[..23], rfc3339_utc(local)[..23]);
+        let sign = if offset < 0 { '-' } else { '+' };
+        let expected = format!(
+            "{sign}{:02}:{:02}",
+            offset.abs() / 3600,
+            offset.abs() % 3600 / 60
+        );
+        assert_eq!(&text[23..], expected);
     }
 
     #[test]

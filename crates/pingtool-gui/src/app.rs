@@ -6,10 +6,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::{RichText, Ui};
-use pingtool_core::{Engine, HostConfigWithoutId, Settings, Snapshot, StartError, State, format};
+use pingtool_core::{
+    Command, Engine, HostConfigWithoutId, Settings, Snapshot, StartError, State, format,
+};
 
 use crate::dialogs::{self, StartErrorAction};
 use crate::semantics;
+use crate::table::{Column, Table};
 
 /// Number of frame times that the debug overlay keeps.
 const FRAME_HISTORY: usize = 120;
@@ -41,7 +44,16 @@ struct Debug {
     frame_times: VecDeque<Duration>,
     /// Start times of the last frames, to compute the frames for each second.
     frame_starts: VecDeque<Instant>,
+    /// Number of frames since the start.
+    count: u64,
+    /// The longest frame time since the start.
+    max: Duration,
+    /// Number of frames above the target of 8 ms since the start.
+    over_target: u64,
 }
+
+/// The target for the frame time with 2000 rows. See docs/spec.md section 10.3.
+const FRAME_TARGET: Duration = Duration::from_millis(8);
 
 impl Debug {
     fn record(&mut self, start: Instant, time: Duration) {
@@ -50,6 +62,9 @@ impl Debug {
         }
         self.frame_times.push_back(time);
         self.frame_starts.push_back(start);
+        self.count += 1;
+        self.max = self.max.max(time);
+        self.over_target += u64::from(time > FRAME_TARGET);
         while self
             .frame_starts
             .front()
@@ -78,6 +93,10 @@ pub struct App {
     frames: u64,
     /// Text buffer for numbers. The app uses it again in each frame.
     text: String,
+    /// The host table.
+    table: Table,
+    /// Set by Ctrl+F. The filter field takes the focus in the next frame.
+    focus_filter: bool,
 }
 
 impl App {
@@ -87,6 +106,7 @@ impl App {
         settings: Settings,
         hosts: Vec<HostConfigWithoutId>,
         quit_after: Option<f64>,
+        sort: Option<Column>,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
         // The engine thread calls this after each publish. It is the only cause of a
@@ -95,6 +115,9 @@ impl App {
         let result = Engine::start(settings.clone(), hosts, repaint);
         let mut app = Self::without_engine(settings);
         app.quit_after = quit_after.map(Duration::from_secs_f64);
+        if let Some(column) = sort {
+            app.table.sort_by(column);
+        }
         match result {
             Ok(engine) => {
                 tracing::info!(backend = %engine.backend_info(), "The engine started");
@@ -109,6 +132,7 @@ impl App {
     }
 
     fn without_engine(settings: Settings) -> Self {
+        let table = Table::new(&settings.ui.columns);
         Self {
             engine: None,
             start_error: None,
@@ -123,6 +147,8 @@ impl App {
             quit_after: None,
             frames: 0,
             text: String::with_capacity(256),
+            table,
+            focus_filter: false,
         }
     }
 
@@ -158,6 +184,9 @@ impl App {
             ui.ctx().request_repaint_after(self.stale_limit());
         }
         let stale = self.engine_stale();
+        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+            self.focus_filter = true;
+        }
 
         self.menu_bar(ui);
         self.status_bar(ui);
@@ -174,7 +203,20 @@ impl App {
                     ui.label("No host selected.");
                 });
         }
-        egui::CentralPanel::default().show(ui, |ui| self.host_list(ui, stale));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.snapshot.rows.is_empty() {
+                ui.label("No hosts. Start pingtool with --hosts FILE.");
+                return;
+            }
+            let changed = self
+                .table
+                .show(ui, &self.snapshot, &self.settings.state, stale);
+            if changed && let Some(engine) = &self.engine {
+                engine.send(Command::Select(
+                    self.table.selection.first(&self.table.view.ids),
+                ));
+            }
+        });
 
         if let Some(error) = &self.start_error
             && dialogs::start_error(ui, error, &self.exe) == StartErrorAction::Quit
@@ -242,6 +284,46 @@ impl App {
                     });
             }
             ui.add_space(2.0);
+            self.filter_row(ui);
+            ui.add_space(2.0);
+        });
+    }
+
+    /// The text filter and the option "Freeze order".
+    fn filter_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.table.filter.text)
+                    .hint_text("target, label, IP, or name")
+                    .desired_width(260.0),
+            );
+            if self.focus_filter {
+                response.request_focus();
+                self.focus_filter = false;
+            }
+            if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                response.surrender_focus();
+            }
+            if ui
+                .add_enabled(
+                    !self.table.filter.text.is_empty(),
+                    egui::Button::new("Clear"),
+                )
+                .clicked()
+            {
+                self.table.filter.text.clear();
+            }
+            ui.separator();
+            ui.checkbox(&mut self.table.freeze, "Freeze order")
+                .on_hover_text("The rows keep their order. The values still update.");
+            ui.separator();
+            let shown = self.table.view.order.len();
+            let total = self.snapshot.rows.len();
+            let selected = self.table.selection.ids.len();
+            ui.label(format!(
+                "{shown} of {total} hosts shown, {selected} selected"
+            ));
         });
     }
 
@@ -305,46 +387,6 @@ impl App {
             });
     }
 
-    /// A list of all hosts. The host table (F013) replaces it.
-    fn host_list(&mut self, ui: &mut Ui, stale: bool) {
-        let rows = &self.snapshot.rows;
-        if rows.is_empty() {
-            ui.label("No hosts. Start pingtool with --hosts FILE.");
-            return;
-        }
-        let row_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
-        let dark = ui.visuals().dark_mode;
-        let text = &mut self.text;
-        egui::ScrollArea::vertical().show_rows(ui, row_height, rows.len(), |ui, range| {
-            for row in &rows[range] {
-                let response = ui.horizontal(|ui| {
-                    ui.set_min_height(row_height);
-                    // With an old snapshot, no row shows a state as if it were current.
-                    let state = if stale { State::Stale } else { row.state };
-                    ui.add_sized([120.0, row_height], |ui: &mut Ui| {
-                        semantics::state_cell(ui, state)
-                    });
-                    ui.add_sized([260.0, row_height], egui::Label::new(row.target.as_ref()));
-                    text.clear();
-                    match row.addr {
-                        Some(addr) => {
-                            let _ = write!(text, "{addr}");
-                        }
-                        None => text.push_str(format::MISSING),
-                    }
-                    ui.add_sized([200.0, row_height], egui::Label::new(text.as_str()));
-                    text.clear();
-                    format::rtt_ms(row.last_rtt_us, text);
-                    text.push_str(" ms");
-                    ui.label(text.as_str());
-                });
-                if stale {
-                    semantics::hatch(ui.painter(), response.response.rect, dark);
-                }
-            }
-        });
-    }
-
     fn debug_window(&mut self, ui: &mut Ui) {
         let mut open = self.show_debug;
         egui::Window::new("Debug")
@@ -369,6 +411,12 @@ impl App {
                     ui.ctx().cumulative_frame_nr()
                 ));
                 ui.label(format!("Snapshot: {}", self.snapshot.seq));
+                ui.label(format!(
+                    "Since start: max {:.2} ms, {} of {} frames above 8 ms",
+                    self.debug.max.as_secs_f64() * 1000.0,
+                    self.debug.over_target,
+                    self.debug.count
+                ));
                 ui.separator();
                 semantics::gallery(ui);
             });
@@ -402,7 +450,20 @@ impl App {
             let seconds = self.started.elapsed().as_secs_f64();
             let snapshots = self.snapshot.seq;
             let frames = self.frames;
-            tracing::info!(seconds, snapshots, frames, "pingtool stops");
+            let times = &self.debug.frame_times;
+            let mean_ms =
+                (times.iter().sum::<Duration>() / times.len().max(1) as u32).as_secs_f64() * 1000.0;
+            let max_ms = self.debug.max.as_secs_f64() * 1000.0;
+            let over_8ms = self.debug.over_target;
+            tracing::info!(
+                seconds,
+                snapshots,
+                frames,
+                mean_ms,
+                max_ms,
+                over_8ms,
+                "pingtool stops"
+            );
             engine.shutdown();
         }
     }

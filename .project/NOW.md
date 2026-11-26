@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F013 Host table with virtual rows, sort, filter, selection and sparkline
+- F014 Summary bar with state counts and state filter
 
 Next:
-- F014 Summary bar with state counts and state filter
 - F015 Host actions: add, pause, resume, reset, remove with undo, keys
 - F016 Persistence of settings and host list
 - F017 Detail panel with RTT plot
