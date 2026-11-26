@@ -454,10 +454,13 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
                 ui.spacing_mut().item_spacing.x = 1.0;
                 for (option, text) in options {
                     let selected = *value == *option;
-                    let button = egui::Button::new(*text)
+                    let mut button = egui::Button::new(*text)
                         .selected(selected)
-                        .frame_when_inactive(false)
+                        .frame_when_inactive(selected)
                         .min_size(Vec2::new(0.0, theme::HEIGHT_INPUT - 4.0));
+                    if selected {
+                        button = button.fill(palette.selected);
+                    }
                     if ui.add(button).clicked() && !selected {
                         *value = *option;
                         changed = true;

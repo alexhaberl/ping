@@ -5,6 +5,12 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Changed
+
+- All dialogs have the same frame: a header with an icon, the title, and a close button (×), a body that scrolls, and a footer that stays visible. The primary button has the accent color.
+- Esc, the close button, and a click outside close a dialog. A dialog with unsaved changes asks first: **Discard**, **Keep editing**, or **Save**. **Cancel** discards the changes.
+- The settings dialog has five sections. Each number shows its unit after the field, and each label has a description. **Restore defaults** is new. **Apply and save** is available only after a change.
+
 ## [0.2.0] - 2026-11-26
 
 ### Added

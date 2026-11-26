@@ -439,15 +439,13 @@ mod tests {
         assert_eq!(
             dialog.settings(),
             Err(vec![
-                "state.down_after was 0. It must be from 1 to 1000.".to_owned()
+                "DOWN after was 0. It must be from 1 to 1000.".to_owned()
             ])
         );
         set(&mut dialog, "state.down_after", "x");
         assert_eq!(
             dialog.settings(),
-            Err(vec![
-                "DOWN after this number of lost probes: \"x\" is not a number.".to_owned()
-            ])
+            Err(vec!["DOWN after: \"x\" is not a number.".to_owned()])
         );
         set(&mut dialog, "state.down_after", " 5 ");
         set(&mut dialog, "state.rtt_warn_ms", "150.5");
@@ -455,6 +453,65 @@ mod tests {
         assert_eq!(settings.state.down_after, 5);
         assert_eq!(settings.state.rtt_warn_ms, 150.5);
         assert_eq!(NUMBER_KEYS.len(), dialog.numbers.len());
+    }
+
+    #[test]
+    fn settings_dialog_shows_the_sections_in_order() {
+        let mut dialog = SettingsDialog::default();
+        dialog.open(&Settings::default());
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        for _ in 0..2 {
+            // The body without the scroll area, so that all sections are drawn.
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                dialog.body(ui, false);
+            });
+            output.textures_delta.clear();
+            text = format!("{:?}", output.shapes);
+        }
+        let mut last = 0;
+        for section in SECTIONS {
+            let at = text
+                .find(section)
+                .unwrap_or_else(|| panic!("{section} is missing"));
+            assert!(at > last, "{section} is out of order");
+            last = at;
+        }
+        for field in &NUMBER_KEYS {
+            assert!(
+                !field.help.is_empty() && !field.unit.is_empty(),
+                "{}",
+                field.key
+            );
+        }
+        assert!(
+            !text.contains("defaults.timeout_ms"),
+            "no key without debug"
+        );
+    }
+
+    #[test]
+    fn settings_dialog_applies_only_a_change_and_restores_defaults() {
+        let mut settings = Settings::default();
+        settings.state.down_after = 7;
+        settings.ui.columns = vec!["state".into(), "target".into()];
+        settings.ui.column_widths.insert("target".into(), 180.0);
+        let mut dialog = SettingsDialog::default();
+        dialog.open(&settings);
+        assert_eq!(
+            dialog.settings().as_ref(),
+            Ok(&dialog.opened),
+            "no change yet"
+        );
+        dialog.restore_defaults();
+        let restored = dialog.settings().unwrap();
+        assert_eq!(
+            restored.state.down_after,
+            Settings::default().state.down_after
+        );
+        assert_eq!(restored.ui.columns, settings.ui.columns, "the columns stay");
+        assert_eq!(restored.ui.column_widths, settings.ui.column_widths);
+        assert_ne!(restored, dialog.opened);
     }
 
     #[test]
@@ -774,35 +831,134 @@ const DENSITIES: [(Density, &str); 3] = [
 pub struct SettingsDialog {
     /// The dialog is open.
     pub open: bool,
+    /// The settings when the dialog opened. Apply is possible only after a change.
+    opened: Settings,
+    /// The settings with the changes of the controls that are not text fields.
     base: Settings,
     numbers: Vec<(&'static str, &'static str, String)>,
 }
 
-/// The numbers of the settings dialog: key, label, and a function that reads the value.
-const NUMBER_KEYS: [(&str, &str); 14] = [
-    ("defaults.interval_ms", "Interval for new hosts (ms)"),
-    ("defaults.timeout_ms", "Timeout for new hosts (ms)"),
-    ("defaults.payload_len", "Payload size for new hosts (bytes)"),
-    ("defaults.ttl", "TTL for new hosts"),
-    ("state.down_after", "DOWN after this number of lost probes"),
-    ("state.up_after", "Leave DOWN after this number of replies"),
-    ("state.loss_warn_pct", "DEGRADED at a loss of (%)"),
-    (
+/// A number of the settings dialog.
+struct NumberField {
+    /// The key in settings.toml.
+    key: &'static str,
+    /// The label in the dialog and in the error text.
+    label: &'static str,
+    /// The unit after the field.
+    unit: &'static str,
+    /// The description for the hover text.
+    help: &'static str,
+}
+
+const fn field(
+    key: &'static str,
+    label: &'static str,
+    unit: &'static str,
+    help: &'static str,
+) -> NumberField {
+    NumberField {
+        key,
+        label,
+        unit,
+        help,
+    }
+}
+
+/// The numbers of the settings dialog, in the order of the dialog.
+const NUMBER_KEYS: [NumberField; 14] = [
+    field(
+        "defaults.interval_ms",
+        "Interval",
+        "ms",
+        "Time from the start of one probe to the start of the next, for new hosts.",
+    ),
+    field(
+        "defaults.timeout_ms",
+        "Timeout",
+        "ms",
+        "Time to wait for an echo reply before the probe counts as lost, for new hosts.",
+    ),
+    field(
+        "defaults.payload_len",
+        "Packet size",
+        "bytes",
+        "Data bytes in each echo request, without the ICMP and IP headers, for new hosts.",
+    ),
+    field(
+        "defaults.ttl",
+        "TTL",
+        "hops",
+        "Hop limit of each echo request, for new hosts.",
+    ),
+    field(
+        "state.down_after",
+        "DOWN after",
+        "lost probes",
+        "A host is DOWN after this number of lost probes in a row.",
+    ),
+    field(
+        "state.up_after",
+        "Recovery after",
+        "replies",
+        "A DOWN host leaves DOWN after this number of replies in a row.",
+    ),
+    field(
+        "state.loss_warn_pct",
+        "Degraded loss",
+        "%",
+        "A host is DEGRADED when its loss in the loss window reaches this value.",
+    ),
+    field(
         "state.rtt_warn_ms",
-        "DEGRADED at an Avg 10 of (ms), 0 is off",
+        "Degraded latency",
+        "ms",
+        "A host is DEGRADED when its Avg 10 reaches this value. 0 turns this check off.",
     ),
-    ("state.loss_window", "Loss window (probes)"),
-    (
+    field(
+        "state.loss_window",
+        "Loss window",
+        "probes",
+        "Number of the last probes that give the loss value.",
+    ),
+    field(
         "resolve.refresh_s",
-        "Lookup again after (s), mode continuous",
+        "Lookup interval",
+        "s",
+        "Time until the next lookup of a name, in the mode Continuous.",
     ),
-    ("resolve.retry_s", "Lookup again after a failure (s)"),
-    ("ui.publish_ms", "Snapshot interval (ms)"),
-    ("ui.zoom", "Zoom factor"),
-    (
+    field(
+        "resolve.retry_s",
+        "Retry interval",
+        "s",
+        "Time until the next lookup after a failed lookup.",
+    ),
+    field(
+        "ui.zoom",
+        "Zoom",
+        "factor",
+        "Scale of the whole window. 1 is 100 %.",
+    ),
+    field(
         "ui.spark_scale_ms",
-        "Last 30 scale (ms), 0 is one scale per host",
+        "Packet history scale",
+        "ms",
+        "Round-trip time at the full bar height in Last 30. 0 gives each host its own scale.",
     ),
+    field(
+        "ui.publish_ms",
+        "Snapshot interval",
+        "ms",
+        "Time between two updates of the table. A shorter interval uses more CPU.",
+    ),
+];
+
+/// The sections of the settings dialog, in this order.
+pub const SECTIONS: [&str; 5] = [
+    "Probe defaults",
+    "State detection",
+    "DNS resolution",
+    "Appearance",
+    "Advanced",
 ];
 
 fn number_text(settings: &Settings, key: &str) -> String {
@@ -860,11 +1016,34 @@ impl SettingsDialog {
     /// Opens the dialog with the values of `settings`.
     pub fn open(&mut self, settings: &Settings) {
         self.open = true;
+        self.opened = settings.clone();
         self.base = settings.clone();
+        self.load_numbers();
+    }
+
+    /// Writes the numbers of `base` into the text fields.
+    fn load_numbers(&mut self) {
         self.numbers = NUMBER_KEYS
             .iter()
-            .map(|(key, label)| (*key, *label, number_text(settings, key)))
+            .map(|f| (f.key, f.label, number_text(&self.base, f.key)))
             .collect();
+    }
+
+    /// Sets the values that the dialog shows to the defaults. The other settings, for example
+    /// the columns and their widths, stay.
+    pub fn restore_defaults(&mut self) {
+        let defaults = Settings::default();
+        self.base.defaults = defaults.defaults;
+        self.base.state = defaults.state;
+        self.base.resolve = defaults.resolve;
+        self.base.log.csv = defaults.log.csv;
+        let ui = &mut self.base.ui;
+        ui.theme = defaults.ui.theme;
+        ui.density = defaults.ui.density;
+        ui.zoom = defaults.ui.zoom;
+        ui.spark_scale_ms = defaults.ui.spark_scale_ms;
+        ui.publish_ms = defaults.ui.publish_ms;
+        self.load_numbers();
     }
 
     /// Returns the settings of the dialog, or the errors.
@@ -882,7 +1061,12 @@ impl SettingsDialog {
         if errors.is_empty()
             && let Err(err) = settings.validate()
         {
-            errors.push(err.to_string());
+            // The error names the key of settings.toml. The dialog names the label.
+            let mut text = err.to_string();
+            if let Some(field) = NUMBER_KEYS.iter().find(|f| text.starts_with(f.key)) {
+                text = text.replacen(field.key, field.label, 1);
+            }
+            errors.push(text);
         }
         if errors.is_empty() {
             Ok(settings)
@@ -892,88 +1076,51 @@ impl SettingsDialog {
     }
 
     /// Shows the dialog if it is open. Returns the new settings when the user clicks Apply.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<Settings> {
+    /// With `debug`, the hover text also names the key in settings.toml.
+    pub fn show(&mut self, ui: &mut Ui, debug: bool) -> Option<Settings> {
         if !self.open {
             return None;
         }
         let settings = self.settings();
+        let changed = match &settings {
+            Ok(s) => *s != self.opened,
+            Err(_) => true,
+        };
+        let can_apply = changed && settings.is_ok();
+        let mut restore = false;
         let event = Dialog::new("settings", "Settings", Icon::Settings)
             .width(theme::WIDTH_SETTINGS)
+            .dirty(changed, can_apply)
             .show(ui.ctx(), |ui, part, footer| match part {
                 Part::Body => {
-                    egui::Grid::new("settings_fields")
-                        .num_columns(2)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for (key, label, text) in &mut self.numbers {
-                                ui.label(*label).on_hover_text(*key);
-                                dialog::number(ui, text, "", false);
-                                ui.end_row();
-                            }
-                            let base = &mut self.base;
-                            ui.label("DF flag for new hosts");
-                            ui.checkbox(&mut base.defaults.dont_fragment, "Set");
-                            ui.end_row();
-                            ui.label("Address family for new hosts");
-                            egui::ComboBox::from_id_salt("settings_family")
-                                .selected_text(family_text(base.defaults.family))
-                                .show_ui(ui, |ui| {
-                                    for option in [Family::Any, Family::V4, Family::V6] {
-                                        ui.selectable_value(
-                                            &mut base.defaults.family,
-                                            option,
-                                            family_text(option),
-                                        );
-                                    }
-                                });
-                            ui.end_row();
-                            ui.label("Name lookup");
-                            dialog::segmented(
-                                ui,
-                                &mut base.resolve.mode,
-                                &[
-                                    (ResolveMode::Once, "Once"),
-                                    (ResolveMode::Continuous, "Continuous"),
-                                ],
-                            );
-                            ui.end_row();
-                            ui.label("Reverse names");
-                            ui.checkbox(
-                                &mut base.resolve.reverse,
-                                "Look up the names of the addresses",
-                            );
-                            ui.end_row();
-                            ui.label("Failed lookup");
-                            ui.checkbox(
-                                &mut base.resolve.unresolved_counts_as_lost,
-                                "Count as a lost probe",
-                            );
-                            ui.end_row();
-                            ui.label("Theme");
-                            dialog::segmented(ui, &mut base.ui.theme, &THEMES);
-                            ui.end_row();
-                            ui.label("Row density");
-                            dialog::segmented(ui, &mut base.ui.density, &DENSITIES);
-                            ui.end_row();
-                            ui.label("Events file");
-                            ui.checkbox(&mut base.log.csv, "Write events-YYYY-MM-DD.csv");
-                            ui.end_row();
-                        });
+                    self.body(ui, debug);
                     if let Err(errors) = &settings {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         for error in errors {
                             ui.colored_label(ui.visuals().error_fg_color, error);
                         }
                     }
                 }
                 Part::Footer => {
+                    if ui
+                        .add(dialog::button("Restore defaults"))
+                        .on_hover_text(
+                            "Set the values of this dialog to the defaults. Apply and save writes them.",
+                        )
+                        .clicked()
+                    {
+                        restore = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        footer.primary(ui, "Apply and save", settings.is_ok());
+                        footer.primary(ui, "Apply and save", can_apply);
                         footer.cancel(ui);
                     });
                 }
             });
-        let result = if event == Event::Primary {
+        if restore {
+            self.restore_defaults();
+        }
+        let result = if event == Event::Primary && can_apply {
             settings.ok()
         } else {
             None
@@ -982,5 +1129,125 @@ impl SettingsDialog {
             self.open = false;
         }
         result
+    }
+
+    /// Draws the number field of `key` in a form row.
+    fn number_row(&mut self, ui: &mut Ui, key: &str, debug: bool) {
+        let Some(field) = NUMBER_KEYS.iter().find(|f| f.key == key) else {
+            return;
+        };
+        let Some((_, _, text)) = self.numbers.iter_mut().find(|(k, _, _)| *k == key) else {
+            return;
+        };
+        let error = set_number(&mut self.base.clone(), key, field.label, text).is_err();
+        dialog::label(ui, field.label, field.help, debug.then_some(key));
+        dialog::number(ui, text, field.unit, error);
+        ui.end_row();
+    }
+
+    /// Draws the sections of the dialog.
+    fn body(&mut self, ui: &mut Ui, debug: bool) {
+        let key = |k: &'static str| debug.then_some(k);
+        dialog::section(ui, SECTIONS[0], true);
+        dialog::form(ui, "settings_probe", |ui| {
+            for k in [
+                "defaults.interval_ms",
+                "defaults.timeout_ms",
+                "defaults.payload_len",
+                "defaults.ttl",
+            ] {
+                self.number_row(ui, k, debug);
+            }
+            dialog::label(ui, "DF flag", HELP_DF, key("defaults.dont_fragment"));
+            ui.checkbox(&mut self.base.defaults.dont_fragment, "Set on IPv4");
+            ui.end_row();
+            dialog::label(ui, "Address family", HELP_FAMILY, key("defaults.family"));
+            family_combo(ui, "settings_family", &mut self.base.defaults.family);
+            ui.end_row();
+        });
+        dialog::section(ui, SECTIONS[1], false);
+        dialog::form(ui, "settings_state", |ui| {
+            for k in [
+                "state.down_after",
+                "state.up_after",
+                "state.loss_warn_pct",
+                "state.rtt_warn_ms",
+                "state.loss_window",
+            ] {
+                self.number_row(ui, k, debug);
+            }
+        });
+        dialog::section(ui, SECTIONS[2], false);
+        dialog::form(ui, "settings_dns", |ui| {
+            dialog::label(
+                ui,
+                "Lookup mode",
+                "Once: look up each name at the start. Continuous: look it up again after the lookup interval.",
+                key("resolve.mode"),
+            );
+            dialog::segmented(
+                ui,
+                &mut self.base.resolve.mode,
+                &[
+                    (ResolveMode::Once, "Once"),
+                    (ResolveMode::Continuous, "Continuous"),
+                ],
+            );
+            ui.end_row();
+            self.number_row(ui, "resolve.refresh_s", debug);
+            self.number_row(ui, "resolve.retry_s", debug);
+            dialog::label(
+                ui,
+                "Reverse DNS",
+                "Look up the name of each address, for the Name column.",
+                key("resolve.reverse"),
+            );
+            ui.checkbox(&mut self.base.resolve.reverse, "Look up names");
+            ui.end_row();
+            dialog::label(
+                ui,
+                "Failed lookup",
+                "A failed lookup counts as a lost probe, so the host can go DOWN.",
+                key("resolve.unresolved_counts_as_lost"),
+            );
+            ui.checkbox(
+                &mut self.base.resolve.unresolved_counts_as_lost,
+                "Count as a lost probe",
+            );
+            ui.end_row();
+        });
+        dialog::section(ui, SECTIONS[3], false);
+        dialog::form(ui, "settings_appearance", |ui| {
+            dialog::label(
+                ui,
+                "Theme",
+                "System follows the light or dark setting of the desktop.",
+                key("ui.theme"),
+            );
+            dialog::segmented(ui, &mut self.base.ui.theme, &THEMES);
+            ui.end_row();
+            dialog::label(
+                ui,
+                "Row density",
+                "Height of the table rows.",
+                key("ui.density"),
+            );
+            dialog::segmented(ui, &mut self.base.ui.density, &DENSITIES);
+            ui.end_row();
+            self.number_row(ui, "ui.zoom", debug);
+            self.number_row(ui, "ui.spark_scale_ms", debug);
+        });
+        dialog::section(ui, SECTIONS[4], false);
+        dialog::form(ui, "settings_advanced", |ui| {
+            self.number_row(ui, "ui.publish_ms", debug);
+            dialog::label(
+                ui,
+                "Events file",
+                "Write each state change also to a CSV file in the data folder, one file for each day.",
+                key("log.csv"),
+            );
+            ui.checkbox(&mut self.base.log.csv, "Write events-YYYY-MM-DD.csv");
+            ui.end_row();
+        });
     }
 }

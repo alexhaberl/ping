@@ -177,6 +177,11 @@ The events file and the JSON lines use the local time.
 
 The GUI keeps its settings in `settings.toml`.
 Select **File > Settings...** to change them.
+The dialog has five sections: Probe defaults, State detection, DNS resolution, Appearance, and Advanced.
+Point to a label to see what the value does.
+With **View > Debug** on, the description also names the key in `settings.toml`.
+**Restore defaults** sets the values of the dialog to the defaults. The columns and their widths stay.
+**Apply and save** is available only after a change.
 A key that is missing in the file has its default value.
 
 | Key | Default | Meaning |

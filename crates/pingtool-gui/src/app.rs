@@ -561,7 +561,7 @@ impl App {
         if let Some((ids, patch)) = self.edit_dialog.show(ui) {
             self.send(Command::Update(ids, patch));
         }
-        if let Some(settings) = self.settings_dialog.show(ui) {
+        if let Some(settings) = self.settings_dialog.show(ui, self.show_debug) {
             self.apply_settings(settings);
         }
         if let Some(outcome) = self.file_picker.show(ui) {

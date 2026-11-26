@@ -660,7 +660,11 @@ All modal dialogs use one component (`dialog.rs`, ADR-013):
 - Add hosts: a multi-line text field, one target per line, and the fields of `HostConfig` with the defaults.
   It shows the count of targets after expansion before the user clicks **Add**.
 - Edit hosts: the fields of `HostPatch`. A field that differs between the selected hosts shows "(mixed)" and stays unchanged unless the user edits it.
-- Settings: the keys of section 3.4.
+- Settings: the keys of section 3.4, in five sections: Probe defaults, State detection, DNS resolution, Appearance, and Advanced (snapshot interval and the events file).
+  Each label has a description as hover text. With View > Debug, the hover text also names the key.
+  **Restore defaults** sets the shown values to the defaults. The columns, their widths, and the pin stay.
+  **Apply and save** is disabled until a value differs from the opened settings and all values are valid.
+  An error of `Settings::validate` names the label, not the key.
 - Privilege error: section 8.1.
 - File picker (`filepicker.rs`, ADR-012) for import and export, in the style of the GUI:
   - A path field (Enter goes to the folder), Up, and Home.
