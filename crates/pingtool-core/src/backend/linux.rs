@@ -1,1 +1,672 @@
 //! Linux backend: datagram and raw ICMP sockets, `ppoll`, `recvmsg`.
+
+use std::io;
+use std::mem;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::fd::AsRawFd;
+use std::ptr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+
+use super::{
+    Backend, BackendEvent, BackendInfo, SendOutcome, SendRequest, SocketMode, StartError, Timing,
+};
+use crate::packet::{self, Message, Proto, Token};
+
+const RECV_BUFFER: usize = 4 * 1024 * 1024;
+const SEND_BUFFER: usize = 1024 * 1024;
+/// Largest ICMP message with its IPv4 header.
+const PACKET_MAX: usize = 65_536;
+
+/// One ICMP socket and the options that the backend set on it.
+struct Sock {
+    socket: Socket,
+    proto: Proto,
+    mode: SocketMode,
+    ttl: Option<u8>,
+    dont_fragment: Option<bool>,
+}
+
+/// The Linux backend. It has one socket for each address family.
+pub struct LinuxBackend {
+    v4: Option<Sock>,
+    v6: Option<Sock>,
+    info: BackendInfo,
+    /// Identifier of the echo requests on raw sockets.
+    ident: u16,
+    send_buf: Vec<u8>,
+    recv_buf: Vec<u8>,
+}
+
+/// Opens a socket with `open`: first a datagram socket, then a raw socket if the operating
+/// system did not permit the datagram socket.
+fn select<T>(mut open: impl FnMut(SocketMode) -> io::Result<T>) -> io::Result<(T, SocketMode)> {
+    match open(SocketMode::Datagram) {
+        Ok(socket) => Ok((socket, SocketMode::Datagram)),
+        Err(err) if is_permission(&err) => {
+            let socket = open(SocketMode::Raw)?;
+            Ok((socket, SocketMode::Raw))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn is_permission(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+}
+
+/// Returns the start result for the open results of the two families.
+///
+/// The backend starts if one family has a socket. If no family has a socket and one cause
+/// is a missing permission, the error is [`StartError::NoIcmpPermission`].
+fn start_result<T>(v4: &io::Result<T>, v6: &io::Result<T>) -> Result<(), StartError> {
+    match (v4, v6) {
+        (Ok(_), _) | (_, Ok(_)) => Ok(()),
+        (Err(a), Err(b)) => {
+            if is_permission(a) {
+                Err(StartError::NoIcmpPermission {
+                    detail: a.to_string(),
+                })
+            } else if is_permission(b) {
+                Err(StartError::NoIcmpPermission {
+                    detail: b.to_string(),
+                })
+            } else {
+                Err(StartError::Socket(a.to_string()))
+            }
+        }
+    }
+}
+
+fn set_int(
+    socket: &Socket,
+    level: libc::c_int,
+    name: libc::c_int,
+    value: libc::c_int,
+) -> io::Result<()> {
+    // SAFETY: The pointer and the length are those of `value`, which lives for the call.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            name,
+            ptr::from_ref(&value).cast(),
+            mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn open_socket(proto: Proto, mode: SocketMode) -> io::Result<Socket> {
+    let (domain, protocol) = match proto {
+        Proto::V4 => (Domain::IPV4, Protocol::ICMPV4),
+        Proto::V6 => (Domain::IPV6, Protocol::ICMPV6),
+    };
+    let kind = match mode {
+        SocketMode::Raw => Type::RAW,
+        _ => Type::DGRAM,
+    };
+    let socket = Socket::new(domain, kind, Some(protocol))?;
+    socket.set_nonblocking(true)?;
+    // The kernel limits the sizes to net.core.rmem_max and wmem_max. A smaller buffer is
+    // not an error.
+    let _ = socket.set_recv_buffer_size(RECV_BUFFER);
+    let _ = socket.set_send_buffer_size(SEND_BUFFER);
+    set_int(&socket, libc::SOL_SOCKET, libc::SO_TIMESTAMPNS, 1)?;
+    match proto {
+        Proto::V4 => set_int(&socket, libc::IPPROTO_IP, libc::IP_RECVTTL, 1)?,
+        Proto::V6 => set_int(&socket, libc::IPPROTO_IPV6, libc::IPV6_RECVHOPLIMIT, 1)?,
+    }
+    Ok(socket)
+}
+
+fn realtime_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid timespec. CLOCK_REALTIME is always available.
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+impl LinuxBackend {
+    /// Opens the ICMP sockets.
+    ///
+    /// `ident` is the identifier of the echo requests on raw sockets. Use a random number.
+    pub fn open(ident: u16) -> Result<Self, StartError> {
+        let v4 = select(|mode| open_socket(Proto::V4, mode));
+        let v6 = select(|mode| open_socket(Proto::V6, mode));
+        start_result(&v4, &v6)?;
+
+        let mut info = BackendInfo::default();
+        let mut sock = |result: io::Result<(Socket, SocketMode)>, proto| match result {
+            Ok((socket, mode)) => {
+                match proto {
+                    Proto::V4 => info.v4 = Some(mode),
+                    Proto::V6 => info.v6 = Some(mode),
+                }
+                Some(Sock {
+                    socket,
+                    proto,
+                    mode,
+                    ttl: None,
+                    dont_fragment: None,
+                })
+            }
+            Err(err) => {
+                let text: Arc<str> = err.to_string().into();
+                tracing::warn!(?proto, error = %text, "The ICMP socket did not open");
+                match proto {
+                    Proto::V4 => info.v4_error = Some(text),
+                    Proto::V6 => info.v6_error = Some(text),
+                }
+                None
+            }
+        };
+        let v4 = sock(v4, Proto::V4);
+        let v6 = sock(v6, Proto::V6);
+        Ok(Self {
+            v4,
+            v6,
+            info,
+            ident,
+            send_buf: Vec::with_capacity(2048),
+            recv_buf: vec![0; PACKET_MAX],
+        })
+    }
+
+    /// Reads all messages of one socket until the socket has no more data.
+    fn drain(sock: &Sock, ident: u16, buf: &mut [u8], events: &mut Vec<BackendEvent>) {
+        loop {
+            match recv(sock, buf) {
+                Ok(Some(received)) => {
+                    if let Some(event) = to_event(sock, ident, &buf[..received.len], &received) {
+                        events.push(event);
+                    }
+                }
+                Ok(None) => return,
+                Err(err) => {
+                    tracing::debug!(error = %err, "recvmsg failed");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The metadata of one received message.
+struct Received {
+    len: usize,
+    src: Option<IpAddr>,
+    /// Kernel receive time in nanoseconds since the Unix epoch.
+    at_ns: Option<u64>,
+    ttl: Option<u8>,
+}
+
+/// Space for the control messages of one `recvmsg` call, with the alignment of `cmsghdr`.
+#[repr(C, align(8))]
+struct ControlBuf([u8; 256]);
+
+/// Receives one message. Returns `None` if the socket has no data.
+fn recv(sock: &Sock, buf: &mut [u8]) -> io::Result<Option<Received>> {
+    // SAFETY: All-zero bytes are a valid sockaddr_storage and a valid msghdr.
+    let mut name: libc::sockaddr_storage = unsafe { mem::zeroed() };
+    let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+    let mut control = ControlBuf([0; 256]);
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    msg.msg_name = ptr::from_mut(&mut name).cast();
+    msg.msg_namelen = mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.0.as_mut_ptr().cast();
+    msg.msg_controllen = control.0.len() as _;
+
+    // SAFETY: `msg` points to `name`, `iov`, and `control`, which live for the call. The
+    // kernel writes at most the given lengths.
+    let n = unsafe { libc::recvmsg(sock.socket.as_raw_fd(), &mut msg, 0) };
+    if n < 0 {
+        let err = io::Error::last_os_error();
+        return match err.kind() {
+            io::ErrorKind::WouldBlock => Ok(None),
+            io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(err),
+        };
+    }
+
+    let mut received = Received {
+        len: n as usize,
+        src: source(&name),
+        at_ns: None,
+        ttl: None,
+    };
+    // SAFETY: The CMSG macros read the control buffer that the kernel filled. They stay in
+    // `msg_controllen` bytes. CMSG_DATA is not aligned, so the code reads it unaligned.
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            let data = libc::CMSG_DATA(cmsg);
+            match ((*cmsg).cmsg_level, (*cmsg).cmsg_type) {
+                (libc::SOL_SOCKET, libc::SCM_TIMESTAMPNS) => {
+                    let ts: libc::timespec = ptr::read_unaligned(data.cast());
+                    received.at_ns = Some(ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64);
+                }
+                (libc::IPPROTO_IP, libc::IP_TTL) | (libc::IPPROTO_IPV6, libc::IPV6_HOPLIMIT) => {
+                    let value: libc::c_int = ptr::read_unaligned(data.cast());
+                    received.ttl = u8::try_from(value).ok();
+                }
+                _ => {}
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    Ok(Some(received))
+}
+
+/// Returns the address in a socket address that the kernel wrote.
+fn source(name: &libc::sockaddr_storage) -> Option<IpAddr> {
+    match libc::c_int::from(name.ss_family) {
+        libc::AF_INET => {
+            // SAFETY: The family is AF_INET, so the storage holds a sockaddr_in.
+            let addr = unsafe { &*ptr::from_ref(name).cast::<libc::sockaddr_in>() };
+            Some(Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).into())
+        }
+        libc::AF_INET6 => {
+            // SAFETY: The family is AF_INET6, so the storage holds a sockaddr_in6.
+            let addr = unsafe { &*ptr::from_ref(name).cast::<libc::sockaddr_in6>() };
+            Some(Ipv6Addr::from(addr.sin6_addr.s6_addr).into())
+        }
+        _ => None,
+    }
+}
+
+/// Parses a received message. Returns `None` for a message that the engine does not use.
+fn to_event(sock: &Sock, ident: u16, data: &[u8], received: &Received) -> Option<BackendEvent> {
+    let raw = sock.mode == SocketMode::Raw;
+    let mut ttl = received.ttl;
+    let mut src = received.src;
+    // A raw IPv4 socket gives the IP header first. All other sockets give the ICMP header.
+    let icmp = if raw && sock.proto == Proto::V4 {
+        let (ip, rest) = packet::parse_ipv4_header(data).ok()?;
+        ttl = Some(ip.ttl);
+        src = src.or(Some(ip.src.into()));
+        rest
+    } else {
+        data
+    };
+    match packet::parse_icmp(sock.proto, icmp).ok()? {
+        Message::EchoReply {
+            ident: reply_ident,
+            seq,
+            payload,
+        } => {
+            // A raw socket receives the ICMP traffic of all processes.
+            if raw && reply_ident != ident {
+                return None;
+            }
+            Some(BackendEvent::Reply {
+                src: src?,
+                seq,
+                token: Token::parse(payload),
+                payload_len: payload.len(),
+                ttl,
+                timing: Timing::ReceivedAt(received.at_ns.unwrap_or_else(realtime_ns)),
+            })
+        }
+        // ICMP errors: feature F022.
+        Message::Error(_) | Message::Other => None,
+    }
+}
+
+impl Backend for LinuxBackend {
+    fn wait(&mut self, timeout: Duration, events: &mut Vec<BackendEvent>) {
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        }; 2];
+        let socks = [self.v4.as_ref(), self.v6.as_ref()];
+        for (fd, sock) in fds.iter_mut().zip(socks) {
+            if let Some(sock) = sock {
+                fd.fd = sock.socket.as_raw_fd();
+                fd.events = libc::POLLIN;
+            }
+        }
+        let ts = libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos() as _,
+        };
+        // SAFETY: `fds` has two valid entries. ppoll ignores an entry with a negative fd.
+        let ready = unsafe { libc::ppoll(fds.as_mut_ptr(), 2, &ts, ptr::null()) };
+        if ready <= 0 {
+            return;
+        }
+        for (fd, sock) in fds.iter().zip(socks) {
+            let Some(sock) = sock else { continue };
+            if fd.revents & libc::POLLIN != 0 {
+                Self::drain(sock, self.ident, &mut self.recv_buf, events);
+            }
+            if fd.revents & libc::POLLERR != 0 {
+                // Read the pending error, or ppoll reports it again without an end.
+                if let Ok(Some(err)) = sock.socket.take_error() {
+                    tracing::debug!(error = %err, "Pending socket error");
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, request: &SendRequest) -> SendOutcome {
+        let proto = Proto::of(&request.addr);
+        let sock = match proto {
+            Proto::V4 => self.v4.as_mut(),
+            Proto::V6 => self.v6.as_mut(),
+        };
+        let Some(sock) = sock else {
+            let cause = self
+                .info
+                .unavailable(&request.addr)
+                .unwrap_or_else(|| "No ICMP socket".into());
+            return SendOutcome::Failed(cause);
+        };
+
+        let fail = |err: io::Error| SendOutcome::Failed(err.to_string().into());
+        if sock.ttl != Some(request.ttl) {
+            let (level, name) = match proto {
+                Proto::V4 => (libc::IPPROTO_IP, libc::IP_TTL),
+                Proto::V6 => (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS),
+            };
+            if let Err(err) = set_int(&sock.socket, level, name, request.ttl.into()) {
+                return fail(err);
+            }
+            sock.ttl = Some(request.ttl);
+        }
+        if proto == Proto::V4 && sock.dont_fragment != Some(request.dont_fragment) {
+            let value = if request.dont_fragment {
+                libc::IP_PMTUDISC_DO
+            } else {
+                libc::IP_PMTUDISC_DONT
+            };
+            if let Err(err) = set_int(&sock.socket, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, value)
+            {
+                return fail(err);
+            }
+            sock.dont_fragment = Some(request.dont_fragment);
+        }
+
+        // On a datagram socket the kernel replaces the identifier with the local port.
+        let ident = if sock.mode == SocketMode::Raw {
+            self.ident
+        } else {
+            0
+        };
+        packet::build_echo_request(
+            &mut self.send_buf,
+            proto,
+            ident,
+            request.seq,
+            &request.token,
+            request.payload_len.into(),
+        );
+        let dest = SockAddr::from(SocketAddr::new(request.addr, 0));
+        let sent_ns = realtime_ns();
+        packet::set_send_time(&mut self.send_buf, proto, sent_ns);
+        match sock.socket.send_to(&self.send_buf, &dest) {
+            Ok(_) => SendOutcome::Sent { sent_ns },
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => SendOutcome::Again,
+            Err(err) => fail(err),
+        }
+    }
+
+    fn info(&self) -> BackendInfo {
+        self.info.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::model::HostId;
+
+    fn os_error(code: i32) -> io::Error {
+        io::Error::from_raw_os_error(code)
+    }
+
+    #[test]
+    fn select_uses_the_datagram_socket_first() {
+        let mut calls = Vec::new();
+        let result = select(|mode| {
+            calls.push(mode);
+            Ok(())
+        });
+        assert_eq!(result.unwrap().1, SocketMode::Datagram);
+        assert_eq!(calls, [SocketMode::Datagram]);
+    }
+
+    #[test]
+    fn select_uses_the_raw_socket_after_a_permission_error() {
+        for code in [libc::EACCES, libc::EPERM] {
+            let result = select(|mode| match mode {
+                SocketMode::Datagram => Err(os_error(code)),
+                _ => Ok(()),
+            });
+            assert_eq!(result.unwrap().1, SocketMode::Raw);
+        }
+    }
+
+    #[test]
+    fn select_fails_if_no_socket_type_is_permitted() {
+        let result: io::Result<((), _)> = select(|mode| match mode {
+            SocketMode::Datagram => Err(os_error(libc::EACCES)),
+            _ => Err(os_error(libc::EPERM)),
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[test]
+    fn select_does_not_try_raw_after_a_different_error() {
+        let mut calls = 0;
+        let result: io::Result<((), _)> = select(|_| {
+            calls += 1;
+            Err(os_error(libc::EAFNOSUPPORT))
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EAFNOSUPPORT));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn start_fails_with_no_icmp_permission() {
+        let denied = || -> io::Result<()> { Err(os_error(libc::EPERM)) };
+        let unsupported = || -> io::Result<()> { Err(os_error(libc::EAFNOSUPPORT)) };
+        assert!(matches!(
+            start_result(&denied(), &denied()),
+            Err(StartError::NoIcmpPermission { .. })
+        ));
+        assert!(matches!(
+            start_result(&denied(), &unsupported()),
+            Err(StartError::NoIcmpPermission { .. })
+        ));
+        assert!(matches!(
+            start_result(&unsupported(), &unsupported()),
+            Err(StartError::Socket(_))
+        ));
+    }
+
+    #[test]
+    fn start_continues_if_one_family_has_a_socket() {
+        let denied = || -> io::Result<()> { Err(os_error(libc::EPERM)) };
+        assert_eq!(start_result(&Ok(()), &denied()), Ok(()));
+        assert_eq!(start_result(&denied(), &Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn permission_error_text_gives_the_fix() {
+        let text = StartError::NoIcmpPermission {
+            detail: "Permission denied (os error 13)".into(),
+        }
+        .to_string();
+        assert!(text.contains("net.ipv4.ping_group_range"), "{text}");
+        assert!(text.contains("cap_net_raw"), "{text}");
+    }
+
+    /// Opens the backend, or returns `None` if this machine does not permit ICMP sockets.
+    fn backend() -> Option<LinuxBackend> {
+        match LinuxBackend::open(0x5054) {
+            Ok(backend) => Some(backend),
+            Err(err) => {
+                eprintln!("SKIPPED: {err}");
+                None
+            }
+        }
+    }
+
+    fn ping(backend: &mut LinuxBackend, addr: &str, payload_len: u16) -> Option<BackendEvent> {
+        let token = Token {
+            nonce: 0xDEAD_BEEF,
+            host: HostId(5),
+            epoch: 2,
+            sent_ns: 0,
+        };
+        let request = SendRequest {
+            addr: addr.parse().unwrap(),
+            seq: 77,
+            token,
+            payload_len,
+            ttl: 64,
+            dont_fragment: false,
+        };
+        let SendOutcome::Sent { sent_ns } = backend.send(&request) else {
+            panic!("send to {addr} failed");
+        };
+        let mut events = Vec::new();
+        let start = Instant::now();
+        while events.is_empty() && start.elapsed() < Duration::from_secs(2) {
+            backend.wait(Duration::from_millis(100), &mut events);
+        }
+        let event = events.pop()?;
+        let BackendEvent::Reply { token, timing, .. } = &event else {
+            panic!("{event:?}");
+        };
+        let Timing::ReceivedAt(at_ns) = timing else {
+            panic!("{timing:?}");
+        };
+        let rtt_us = (at_ns - sent_ns) / 1000;
+        assert!(rtt_us < 1000, "RTT on loopback was {rtt_us} us");
+        if let Some(token) = token {
+            assert_eq!(token.sent_ns, sent_ns);
+        }
+        Some(event)
+    }
+
+    #[test]
+    fn loopback_reply_ipv4() {
+        let Some(mut backend) = backend() else { return };
+        if backend.info().v4.is_none() {
+            eprintln!("SKIPPED: no IPv4 ICMP socket");
+            return;
+        }
+        let event = ping(&mut backend, "127.0.0.1", 32).expect("no reply from 127.0.0.1");
+        let BackendEvent::Reply {
+            src,
+            seq,
+            token,
+            payload_len,
+            ttl,
+            ..
+        } = event
+        else {
+            unreachable!()
+        };
+        assert_eq!(src, "127.0.0.1".parse::<IpAddr>().unwrap());
+        assert_eq!(seq, 77);
+        assert_eq!(payload_len, 32);
+        assert_eq!(ttl, Some(64));
+        let token = token.unwrap();
+        assert_eq!(
+            (token.nonce, token.host, token.epoch),
+            (0xDEAD_BEEF, HostId(5), 2)
+        );
+    }
+
+    #[test]
+    fn loopback_reply_ipv6() {
+        let Some(mut backend) = backend() else { return };
+        if backend.info().v6.is_none() {
+            eprintln!("SKIPPED: no IPv6 ICMP socket");
+            return;
+        }
+        let event = ping(&mut backend, "::1", 32).expect("no reply from ::1");
+        let BackendEvent::Reply { src, seq, ttl, .. } = event else {
+            unreachable!()
+        };
+        assert_eq!(src, "::1".parse::<IpAddr>().unwrap());
+        assert_eq!(seq, 77);
+        assert_eq!(ttl, Some(64));
+    }
+
+    #[test]
+    fn loopback_reply_with_short_and_large_payload() {
+        let Some(mut backend) = backend() else { return };
+        if backend.info().v4.is_none() {
+            return;
+        }
+        for len in [0, 8, 27, 1400, 9000] {
+            let event = ping(&mut backend, "127.0.0.2", len).expect("no reply");
+            let BackendEvent::Reply {
+                token, payload_len, ..
+            } = event
+            else {
+                unreachable!()
+            };
+            assert_eq!(payload_len, usize::from(len));
+            assert_eq!(token.is_some(), len >= 28);
+        }
+    }
+
+    #[test]
+    fn wait_returns_after_the_timeout_without_traffic() {
+        let Some(mut backend) = backend() else { return };
+        let mut events = Vec::new();
+        let start = Instant::now();
+        backend.wait(Duration::from_millis(30), &mut events);
+        assert!(events.is_empty());
+        assert!(start.elapsed() >= Duration::from_millis(29));
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn ttl_of_the_request_changes_the_socket_option() {
+        let Some(mut backend) = backend() else { return };
+        if backend.info().v4.is_none() {
+            return;
+        }
+        ping(&mut backend, "127.0.0.1", 32).expect("no reply");
+        assert_eq!(backend.v4.as_ref().unwrap().ttl, Some(64));
+        let request = SendRequest {
+            addr: "127.0.0.1".parse().unwrap(),
+            seq: 1,
+            token: Token {
+                nonce: 0,
+                host: HostId(0),
+                epoch: 0,
+                sent_ns: 0,
+            },
+            payload_len: 32,
+            ttl: 3,
+            dont_fragment: true,
+        };
+        assert!(matches!(backend.send(&request), SendOutcome::Sent { .. }));
+        let sock = backend.v4.as_ref().unwrap();
+        assert_eq!((sock.ttl, sock.dont_fragment), (Some(3), Some(true)));
+    }
+}

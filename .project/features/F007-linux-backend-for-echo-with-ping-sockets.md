@@ -1,11 +1,11 @@
 ---
 id: F007
 title: Linux backend for echo with ping sockets and ppoll
-status: planned
+status: done
 phase: P02
 tags: [engine, linux]
 decisions: [ADR-005, ADR-003, ADR-004]
-files: [crates/pingtool-core/src/backend/mod.rs, crates/pingtool-core/src/backend/linux.rs]
+files: [crates/pingtool-core/src/backend/mod.rs, crates/pingtool-core/src/backend/linux.rs, crates/pingtool-core/src/backend/fake.rs]
 ---
 
 ## Goal
@@ -21,5 +21,11 @@ Send echo requests and receive replies with kernel timestamps on Linux.
 - A FakeBackend for engine tests lives in backend/mod.rs under cfg(test) or a test-util feature.
 
 ## Acceptance
-- A test pings 127.0.0.1 and ::1 and gets replies with an RTT under 1 ms and a reply TTL.
-- With no permitted socket type, start returns NoIcmpPermission (tested in M4 netns; here by a unit test of the selection logic).
+- 13 unit tests pass for the backend: 1 for the info text and 12 for the Linux backend.
+- Real ICMP on this machine (datagram sockets, aarch64): 127.0.0.1 and ::1 reply with an RTT under 1 ms from the kernel timestamp, the reply TTL 64, and the token.
+- Payload sizes 0, 8, 27, 1400, and 9000 bytes give a reply. The token is present from 28 bytes.
+- Socket selection: datagram first, raw after EACCES or EPERM, NoIcmpPermission if no family has a socket. Tested with fake open functions. The netns test is F026.
+- One family can fail alone. BackendInfo gives the cause.
+- The crate also compiles for aarch64-unknown-linux-musl.
+- Added backend/fake.rs (tests only).
+- Differences from the spec: wait() takes a timeout, not a deadline. IP_RECVERR is not set yet (F022). One socket for each family sets TTL and DF when a request changes them (socket groups: F023).
