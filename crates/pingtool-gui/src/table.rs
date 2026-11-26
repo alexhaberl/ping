@@ -539,6 +539,32 @@ impl Selection {
     }
 }
 
+/// An action of the context menu. It acts on all selected hosts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    /// Pause the hosts.
+    Pause,
+    /// Resume the hosts.
+    Resume,
+    /// Set the counters to zero.
+    Reset,
+    /// Copy the targets to the clipboard, one for each line.
+    CopyTarget,
+    /// Copy the addresses to the clipboard, one for each line.
+    CopyIp,
+    /// Remove the hosts.
+    Remove,
+}
+
+/// What happened in one frame of the table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableOutput {
+    /// The selection changed.
+    pub selection_changed: bool,
+    /// The user selected an action in the context menu.
+    pub action: Option<RowAction>,
+}
+
 /// The host table with its view state.
 #[derive(Debug)]
 pub struct Table {
@@ -588,14 +614,18 @@ impl Table {
         }
     }
 
-    /// Draws the table. Returns true if the selection changed.
+    /// Draws the table.
+    ///
+    /// `pausing` holds the hosts for which the user sent a pause that the snapshot does not
+    /// show yet. The table shows them as `PAUSED` at once.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         snapshot: &Snapshot,
         thresholds: &StateSettings,
         stale: bool,
-    ) -> bool {
+        pausing: &HashSet<HostId>,
+    ) -> TableOutput {
         self.view
             .update(snapshot, self.sort, &self.filter, self.freeze);
         let mut changed = false;
@@ -634,6 +664,9 @@ impl Table {
 
         let mut clicked_header = None;
         let mut clicked_row = None;
+        let mut right_clicked = None;
+        let mut action = None;
+        let selected_count = self.selection.ids.len();
         let Self {
             columns,
             view,
@@ -655,18 +688,40 @@ impl Table {
             .body(|body| {
                 body.rows(row_height, view.order.len(), |mut table_row| {
                     let row = &snapshot.rows[view.order[table_row.index()]];
-                    table_row.set_selected(selection.ids.contains(&row.id));
+                    let selected = selection.ids.contains(&row.id);
+                    table_row.set_selected(selected);
+                    // A pause shows at once. The next snapshot shows the state that the
+                    // engine applied.
+                    let state = if stale {
+                        State::Stale
+                    } else if pausing.contains(&row.id) {
+                        State::Paused
+                    } else {
+                        row.state
+                    };
                     for &column in columns.iter() {
                         table_row.col(|ui| {
-                            cell(ui, column, row, thresholds, stale, now, buf);
+                            cell(ui, column, row, state, thresholds, now, buf);
                             if stale {
                                 semantics::hatch(ui.painter(), ui.max_rect(), dark);
                             }
                         });
                     }
-                    if table_row.response().clicked() {
+                    let response = table_row.response();
+                    if response.clicked() {
                         clicked_row = Some(row.id);
                     }
+                    if response.secondary_clicked() && !selected {
+                        right_clicked = Some(row.id);
+                    }
+                    // A right click on a row that is not selected selects only that row.
+                    let count = if selected { selected_count } else { 1 };
+                    response.context_menu(|ui| {
+                        if let Some(chosen) = context_menu(ui, count) {
+                            action = Some(chosen);
+                            ui.close();
+                        }
+                    });
                 });
             });
 
@@ -677,8 +732,63 @@ impl Table {
             self.selection.click(id, modifiers, &self.view.ids);
             changed = true;
         }
-        changed
+        if let Some(id) = right_clicked {
+            self.selection.click(id, Modifiers::NONE, &self.view.ids);
+            changed = true;
+        }
+        TableOutput {
+            selection_changed: changed,
+            action,
+        }
     }
+
+    /// Returns the selected hosts in the order of the table.
+    pub fn selected_in_order(&self) -> Vec<HostId> {
+        let mut ids: Vec<HostId> = self
+            .view
+            .ids
+            .iter()
+            .copied()
+            .filter(|id| self.selection.ids.contains(id))
+            .collect();
+        // Selected hosts that the filter hides come after the visible ones.
+        if ids.len() < self.selection.ids.len() {
+            let mut hidden: Vec<HostId> = self
+                .selection
+                .ids
+                .iter()
+                .copied()
+                .filter(|id| !ids.contains(id))
+                .collect();
+            hidden.sort();
+            ids.extend(hidden);
+        }
+        ids
+    }
+}
+
+/// Shows the items of the context menu for `count` hosts. Returns the selected action.
+fn context_menu(ui: &mut Ui, count: usize) -> Option<RowAction> {
+    let hosts = if count == 1 {
+        "1 host".to_owned()
+    } else {
+        format!("{count} hosts")
+    };
+    let mut chosen = None;
+    let mut item = |ui: &mut Ui, text: String, action| {
+        if ui.button(text).clicked() {
+            chosen = Some(action);
+        }
+    };
+    item(ui, format!("Pause {hosts}"), RowAction::Pause);
+    item(ui, format!("Resume {hosts}"), RowAction::Resume);
+    item(ui, format!("Reset counters of {hosts}"), RowAction::Reset);
+    ui.separator();
+    item(ui, "Copy target".to_owned(), RowAction::CopyTarget);
+    item(ui, "Copy IP".to_owned(), RowAction::CopyIp);
+    ui.separator();
+    item(ui, format!("Remove {hosts}"), RowAction::Remove);
+    chosen
 }
 
 /// Draws a header cell: the name of the column and a triangle for the sort direction.
@@ -733,20 +843,21 @@ fn right(ui: &mut Ui, text: &str) {
 }
 
 /// Draws one cell. `buf` is a text buffer that the function uses again for each cell.
+///
+/// `state` is the state to show. With an old snapshot it is `STALE`, so that no row shows a
+/// state as if it were current.
 fn cell(
     ui: &mut Ui,
     column: Column,
     row: &RowSnapshot,
+    state: State,
     thresholds: &StateSettings,
-    stale: bool,
     now: SystemTime,
     buf: &mut String,
 ) {
     buf.clear();
     match column {
         Column::State => {
-            // With an old snapshot, no row shows a state as if it were current.
-            let state = if stale { State::Stale } else { row.state };
             semantics::state_cell(ui, state).on_hover_ui(|ui| {
                 ui.label(semantics::look(state).meaning);
                 let mut text = String::new();
@@ -1312,12 +1423,25 @@ mod tests {
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    table.show(ui, &snap, &StateSettings::default(), false);
+                    table.show(ui, &snap, &StateSettings::default(), false, &HashSet::new());
                 });
             });
             output.textures_delta.clear();
         }
         assert_eq!(table.view.order.len(), 2000);
         assert_eq!(snap.rows[table.view.order[0]].last_rtt_us, Some(0));
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn selected_in_order_has_the_order_of_the_view_and_hidden_hosts_last() {
+        let mut table = Table::new(&[]);
+        table.view.ids = [4, 2, 9].map(HostId).to_vec();
+        table.selection.ids = [9, 4, 7, 1].map(HostId).into_iter().collect();
+        assert_eq!(table.selected_in_order(), [4, 9, 1, 7].map(HostId));
     }
 }

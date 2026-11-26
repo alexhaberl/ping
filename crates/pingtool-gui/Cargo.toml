@@ -33,5 +33,8 @@ eframe = { workspace = true, features = ["glow"] }
 [target.'cfg(windows)'.dependencies]
 eframe = { workspace = true, features = ["wgpu"] }
 
+[dev-dependencies]
+pingtool-core = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

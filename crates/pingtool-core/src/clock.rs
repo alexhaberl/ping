@@ -34,10 +34,10 @@ impl Clock for SystemClock {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub use fake::FakeClock;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 mod fake {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,6 +93,7 @@ mod fake {
         }
     }
 
+    #[cfg(test)]
     #[test]
     fn fake_clock_moves_only_on_advance() {
         let clock = FakeClock::new();

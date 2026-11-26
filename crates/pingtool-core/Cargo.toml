@@ -9,6 +9,10 @@ publish.workspace = true
 
 # Each feature adds the dependencies that it uses.
 # The versions are in the workspace manifest.
+[features]
+# The fake backend and the fake clock, for the tests of other crates.
+test-util = []
+
 [dependencies]
 arc-swap.workspace = true
 crossbeam-channel.workspace = true

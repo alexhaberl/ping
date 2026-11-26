@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::packet::Token;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub mod fake;
 #[cfg(target_os = "linux")]
 pub mod linux;

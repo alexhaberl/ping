@@ -1,18 +1,19 @@
 //! App: owns the engine handle and the view state.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::{RichText, Ui};
 use pingtool_core::{
-    Command, Engine, HostConfigWithoutId, Settings, Snapshot, StartError, State, format,
+    Command, Engine, HostConfigWithoutId, HostId, RowSnapshot, Settings, Snapshot, StartError,
+    State, format, target,
 };
 
-use crate::dialogs::{self, StartErrorAction};
+use crate::dialogs::{self, AddDialog, StartErrorAction};
 use crate::semantics;
-use crate::table::{Column, Table};
+use crate::table::{Column, RowAction, Table};
 
 /// Number of frame times that the debug overlay keeps.
 const FRAME_HISTORY: usize = 120;
@@ -34,6 +35,30 @@ pub fn icon() -> egui::IconData {
         rgba,
         width: SIZE,
         height: SIZE,
+    }
+}
+
+/// Time for which the bar "Removed n hosts - Undo" stays.
+const UNDO_TIME: Duration = Duration::from_secs(10);
+
+/// The hosts of the last remove, for the undo.
+struct Undo {
+    hosts: Vec<HostConfigWithoutId>,
+    until: Instant,
+}
+
+/// Returns the configuration of the host of `row`, without the identifier.
+fn config_of(row: &RowSnapshot) -> HostConfigWithoutId {
+    HostConfigWithoutId {
+        target: row.target.to_string(),
+        label: row.label.as_deref().map(str::to_owned),
+        interval_ms: row.config.interval_ms,
+        timeout_ms: row.config.timeout_ms,
+        payload_len: row.config.payload_len,
+        ttl: row.config.ttl,
+        dont_fragment: row.config.dont_fragment,
+        paused: row.config.paused,
+        family: row.config.family,
     }
 }
 
@@ -97,6 +122,16 @@ pub struct App {
     table: Table,
     /// Set by Ctrl+F. The filter field takes the focus in the next frame.
     focus_filter: bool,
+    /// The text of the add field.
+    add_text: String,
+    /// The error of the last entry in the add field.
+    add_error: Option<String>,
+    add_dialog: AddDialog,
+    /// Hosts with a pause that the snapshot does not show yet.
+    pausing: HashSet<HostId>,
+    /// The snapshot number at the time of the last pause.
+    pausing_seq: u64,
+    undo: Option<Undo>,
 }
 
 impl App {
@@ -149,6 +184,12 @@ impl App {
             text: String::with_capacity(256),
             table,
             focus_filter: false,
+            add_text: String::new(),
+            add_error: None,
+            add_dialog: AddDialog::new(),
+            pausing: HashSet::new(),
+            pausing_seq: 0,
+            undo: None,
         }
     }
 
@@ -183,10 +224,14 @@ impl App {
             // banner. With a working engine, the snapshots come first and this never fires.
             ui.ctx().request_repaint_after(self.stale_limit());
         }
+        if self.snapshot.seq > self.pausing_seq {
+            self.pausing.clear();
+        }
         let stale = self.engine_stale();
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             self.focus_filter = true;
         }
+        self.keys(ui);
 
         self.menu_bar(ui);
         self.status_bar(ui);
@@ -208,15 +253,26 @@ impl App {
                 ui.label("No hosts. Start pingtool with --hosts FILE.");
                 return;
             }
-            let changed = self
-                .table
-                .show(ui, &self.snapshot, &self.settings.state, stale);
-            if changed && let Some(engine) = &self.engine {
-                engine.send(Command::Select(
+            let output = self.table.show(
+                ui,
+                &self.snapshot,
+                &self.settings.state,
+                stale,
+                &self.pausing,
+            );
+            if output.selection_changed {
+                self.send(Command::Select(
                     self.table.selection.first(&self.table.view.ids),
                 ));
             }
+            if let Some(action) = output.action {
+                self.act(ui.ctx(), action);
+            }
         });
+
+        if let Some(hosts) = self.add_dialog.show(ui) {
+            self.send(Command::Add(hosts));
+        }
 
         if let Some(error) = &self.start_error
             && dialogs::start_error(ui, error, &self.exe) == StartErrorAction::Quit
@@ -252,7 +308,23 @@ impl App {
                     ui.checkbox(&mut self.show_debug, "Debug");
                 });
                 ui.menu_button("Hosts", |ui| {
-                    ui.label("The host actions come with F015.");
+                    if ui.button("Add hosts...").clicked() {
+                        self.add_dialog.open(&self.settings.defaults);
+                    }
+                    ui.separator();
+                    if ui.button("Pause all hosts").clicked() {
+                        self.pause_all();
+                    }
+                    if ui.button("Resume all hosts").clicked() {
+                        self.send(Command::ResumeAll);
+                    }
+                    ui.separator();
+                    let count = self.snapshot.rows.len();
+                    let text = format!("Remove all {count} hosts");
+                    if ui.add_enabled(count > 0, egui::Button::new(text)).clicked() {
+                        let ids: Vec<HostId> = self.snapshot.rows.iter().map(|r| r.id).collect();
+                        self.remove(&ids);
+                    }
                 });
                 ui.menu_button("Help", |ui| {
                     ui.label(format!("pingtool {}", env!("CARGO_PKG_VERSION")));
@@ -283,6 +355,9 @@ impl App {
                         );
                     });
             }
+            self.undo_bar(ui);
+            ui.add_space(2.0);
+            self.add_row(ui);
             ui.add_space(2.0);
             crate::summary::show(
                 ui,
@@ -293,6 +368,208 @@ impl App {
             self.filter_row(ui);
             ui.add_space(2.0);
         });
+    }
+
+    /// The add field and the buttons for all hosts.
+    fn add_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.add_text)
+                    .hint_text("add target: name, IP, range, CIDR")
+                    .desired_width(300.0),
+            );
+            let entered = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if response.changed() {
+                self.add_error = None;
+            }
+            if ui.button("Add").clicked() || entered {
+                self.add_from_field();
+            }
+            if ui.button("Add hosts...").clicked() {
+                self.add_dialog.open(&self.settings.defaults);
+            }
+            if let Some(error) = &self.add_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.separator();
+            if ui.button("Pause all").clicked() {
+                self.pause_all();
+            }
+            if ui.button("Resume all").clicked() {
+                self.send(Command::ResumeAll);
+            }
+        });
+    }
+
+    /// Adds the hosts of the add field. A text that is not valid adds nothing.
+    fn add_from_field(&mut self) {
+        let text = self.add_text.trim();
+        if text.is_empty() {
+            return;
+        }
+        match target::expand(text) {
+            Ok(targets) => {
+                let hosts = targets
+                    .iter()
+                    .map(|t| HostConfigWithoutId::new(&t.to_string(), &self.settings.defaults))
+                    .collect();
+                self.send(Command::Add(hosts));
+                self.add_text.clear();
+                self.add_error = None;
+            }
+            Err(err) => self.add_error = Some(err.to_string()),
+        }
+    }
+
+    /// The bar after a remove. It stays for 10 s.
+    fn undo_bar(&mut self, ui: &mut Ui) {
+        let Some(undo) = &self.undo else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= undo.until {
+            self.undo = None;
+            return;
+        }
+        ui.ctx().request_repaint_after(undo.until - now);
+        let count = undo.hosts.len();
+        let mut clicked = false;
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(4.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let hosts = if count == 1 {
+                        "1 host".to_owned()
+                    } else {
+                        format!("{count} hosts")
+                    };
+                    ui.label(format!("Removed {hosts}"));
+                    clicked = ui.button("Undo").clicked();
+                });
+            });
+        if clicked {
+            self.undo_remove();
+        }
+    }
+
+    /// Adds the hosts of the last remove again, with the same configuration and new counters.
+    fn undo_remove(&mut self) {
+        if let Some(undo) = self.undo.take() {
+            self.send(Command::Add(undo.hosts));
+        }
+    }
+
+    /// Sends a command to the engine, if it runs.
+    fn send(&self, command: Command) {
+        if let Some(engine) = &self.engine {
+            engine.send(command);
+        }
+    }
+
+    fn pause(&mut self, ids: &[HostId]) {
+        self.pausing.extend(ids);
+        self.pausing_seq = self.snapshot.seq;
+        self.send(Command::Pause(ids.to_vec()));
+    }
+
+    fn pause_all(&mut self) {
+        let ids: Vec<HostId> = self.snapshot.rows.iter().map(|r| r.id).collect();
+        self.pausing.extend(&ids);
+        self.pausing_seq = self.snapshot.seq;
+        self.send(Command::PauseAll);
+    }
+
+    /// Removes hosts. The undo bar can add them again with the same configuration.
+    fn remove(&mut self, ids: &[HostId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let wanted: HashSet<HostId> = ids.iter().copied().collect();
+        let hosts: Vec<HostConfigWithoutId> = self
+            .snapshot
+            .rows
+            .iter()
+            .filter(|row| wanted.contains(&row.id))
+            .map(config_of)
+            .collect();
+        self.send(Command::Remove(ids.to_vec()));
+        self.table.selection.ids.retain(|id| !wanted.contains(id));
+        self.undo = Some(Undo {
+            hosts,
+            until: Instant::now() + UNDO_TIME,
+        });
+    }
+
+    /// Does an action of the context menu for the selected hosts.
+    fn act(&mut self, ctx: &egui::Context, action: RowAction) {
+        let ids = self.table.selected_in_order();
+        if ids.is_empty() {
+            return;
+        }
+        let rows: Vec<&RowSnapshot> = {
+            let wanted: HashSet<HostId> = ids.iter().copied().collect();
+            self.snapshot
+                .rows
+                .iter()
+                .filter(|r| wanted.contains(&r.id))
+                .collect()
+        };
+        match action {
+            RowAction::Pause => self.pause(&ids),
+            RowAction::Resume => self.send(Command::Resume(ids)),
+            RowAction::Reset => self.send(Command::Reset(ids)),
+            RowAction::CopyTarget => {
+                let text: Vec<&str> = rows.iter().map(|r| r.target.as_ref()).collect();
+                ctx.copy_text(text.join("\n"));
+            }
+            RowAction::CopyIp => {
+                let text: Vec<String> = rows
+                    .iter()
+                    .map(|r| {
+                        r.addr
+                            .map_or_else(|| format::MISSING.to_owned(), |a| a.to_string())
+                    })
+                    .collect();
+                ctx.copy_text(text.join("\n"));
+            }
+            RowAction::Remove => self.remove(&ids),
+        }
+    }
+
+    /// The keys of the table. They work when no text field has the focus.
+    fn keys(&mut self, ui: &Ui) {
+        if ui.ctx().egui_wants_keyboard_input() || self.add_dialog.open {
+            return;
+        }
+        let (space, delete) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Space),
+                i.key_pressed(egui::Key::Delete),
+            )
+        });
+        let ids = self.table.selected_in_order();
+        if ids.is_empty() {
+            return;
+        }
+        if space {
+            // If all selected hosts are paused, Space resumes them. Else it pauses them.
+            let wanted: HashSet<HostId> = ids.iter().copied().collect();
+            let all_paused = self
+                .snapshot
+                .rows
+                .iter()
+                .filter(|r| wanted.contains(&r.id))
+                .all(|r| r.config.paused || self.pausing.contains(&r.id));
+            if all_paused {
+                self.pausing.retain(|id| !wanted.contains(id));
+                self.send(Command::Resume(ids));
+            } else {
+                self.pause(&ids);
+            }
+        } else if delete {
+            self.remove(&ids);
+        }
     }
 
     /// The text filter and the option "Freeze order".
@@ -485,8 +762,150 @@ impl App {
 #[cfg(test)]
 mod tests {
     use egui::Color32;
+    use pingtool_core::backend::fake::FakeBackend;
+    use pingtool_core::clock::SystemClock;
 
     use super::*;
+
+    /// Returns an app with an engine thread on the fake backend. No packet leaves the host.
+    fn app_with_engine() -> App {
+        let mut settings = Settings::default();
+        settings.resolve.reverse = false;
+        settings.ui.publish_ms = 50;
+        let engine = Engine::start_with(
+            FakeBackend::for_thread(),
+            SystemClock,
+            settings.clone(),
+            Vec::new(),
+            Box::new(|| {}),
+        )
+        .unwrap();
+        let mut app = App::without_engine(settings);
+        app.engine = Some(engine);
+        app
+    }
+
+    /// Reads snapshots until `done` is true for one.
+    fn wait_for(app: &mut App, done: impl Fn(&Snapshot) -> bool) {
+        let start = Instant::now();
+        loop {
+            app.snapshot = app.engine.as_ref().unwrap().snapshot();
+            if done(&app.snapshot) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                app.snapshot.counts
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn select_all(app: &mut App) {
+        let ids: Vec<HostId> = app.snapshot.rows.iter().map(|r| r.id).collect();
+        app.table.view.ids = ids.clone();
+        app.table.selection.select_all(&ids);
+    }
+
+    #[test]
+    fn add_field_expands_the_prefix() {
+        let mut app = app_with_engine();
+        app.add_text = " 192.0.2.0/28 ".into();
+        app.add_from_field();
+        assert_eq!(app.add_error, None);
+        assert!(app.add_text.is_empty());
+        wait_for(&mut app, |s| s.rows.len() == 14);
+        assert_eq!(app.snapshot.rows[0].target.as_ref(), "192.0.2.1");
+        assert_eq!(app.snapshot.rows[13].target.as_ref(), "192.0.2.14");
+    }
+
+    #[test]
+    fn add_field_with_an_error_adds_nothing() {
+        let mut app = app_with_engine();
+        app.add_text = "192.0.2.300".into();
+        app.add_from_field();
+        assert_eq!(
+            app.add_error.as_deref(),
+            Some("\"192.0.2.300\" was not an address and not a valid hostname.")
+        );
+        assert_eq!(
+            app.add_text, "192.0.2.300",
+            "the text stays for a correction"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        wait_for(&mut app, |s| s.seq > 0);
+        assert!(app.snapshot.rows.is_empty());
+    }
+
+    #[test]
+    fn pause_resume_reset_remove_and_undo_on_a_selection() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_engine();
+        app.add_text = "192.0.2.0/29".into();
+        app.add_from_field();
+        wait_for(&mut app, |s| s.rows.len() == 6);
+        let mut label = HostConfigWithoutId::new("198.51.100.7", &app.settings.defaults);
+        label.label = Some("edge".into());
+        label.interval_ms = 500;
+        app.send(Command::Add(vec![label]));
+        wait_for(&mut app, |s| s.rows.len() == 7);
+        select_all(&mut app);
+
+        app.act(&ctx, RowAction::Pause);
+        assert_eq!(app.pausing.len(), 7, "PAUSED shows at once");
+        wait_for(&mut app, |s| s.counts[State::Paused.index()] == 7);
+        app.act(&ctx, RowAction::Resume);
+        wait_for(&mut app, |s| s.counts[State::Paused.index()] == 0);
+        wait_for(&mut app, |s| s.rows.iter().all(|r| r.sent >= 1));
+        app.act(&ctx, RowAction::Reset);
+        wait_for(&mut app, |s| {
+            s.rows
+                .iter()
+                .all(|r| r.lost == 0 && r.state == State::Pending)
+        });
+
+        let before: Vec<HostConfigWithoutId> = app.snapshot.rows.iter().map(config_of).collect();
+        let old_ids: Vec<HostId> = app.snapshot.rows.iter().map(|r| r.id).collect();
+        app.act(&ctx, RowAction::Remove);
+        assert!(app.table.selection.ids.is_empty());
+        assert_eq!(app.undo.as_ref().unwrap().hosts.len(), 7);
+        wait_for(&mut app, |s| s.rows.is_empty());
+
+        app.undo_remove();
+        assert!(app.undo.is_none());
+        wait_for(&mut app, |s| s.rows.len() == 7);
+        let after: Vec<HostConfigWithoutId> = app.snapshot.rows.iter().map(config_of).collect();
+        assert_eq!(after, before, "the same configuration");
+        assert!(
+            app.snapshot.rows.iter().all(|r| !old_ids.contains(&r.id)),
+            "new ids"
+        );
+    }
+
+    #[test]
+    fn copy_target_and_ip() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_engine();
+        app.add_text = "192.0.2.5-6".into();
+        app.add_from_field();
+        wait_for(&mut app, |s| s.rows.len() == 2);
+        select_all(&mut app);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.act(ui.ctx(), RowAction::CopyTarget)
+        });
+        output.textures_delta.clear();
+        let copied: Vec<String> = output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copied, ["192.0.2.5\n192.0.2.6"]);
+    }
 
     /// Draws `frames` frames of `app` without a window and returns the text of all labels.
     fn render(app: &mut App, frames: usize) -> String {

@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F015 Host actions: add, pause, resume, reset, remove with undo, keys
+- F016 Persistence of settings and host list
 
 Next:
-- F016 Persistence of settings and host list
 - F017 Detail panel with RTT plot
 - F018 Events: engine events, CSV writer, event panel
 - F019 Edit hosts dialog and settings dialog

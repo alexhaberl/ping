@@ -26,6 +26,8 @@ pub struct FakeBackend {
     /// Shared with the test.
     pub state: Arc<Mutex<FakeState>>,
     clock: FakeClock,
+    /// Wait up to 1 ms in `wait`. An engine thread then does not use a full CPU core.
+    sleep: bool,
 }
 
 impl FakeBackend {
@@ -42,13 +44,27 @@ impl FakeBackend {
         Self {
             state: Arc::new(Mutex::new(state)),
             clock,
+            sleep: false,
+        }
+    }
+
+    /// Returns a backend for an engine thread with the system clock. `wait` waits up to
+    /// 1 ms if no message is queued.
+    pub fn for_thread() -> Self {
+        Self {
+            sleep: true,
+            ..Self::new(FakeClock::new())
         }
     }
 }
 
 impl Backend for FakeBackend {
-    fn wait(&mut self, _timeout: Duration, events: &mut Vec<BackendEvent>) {
+    fn wait(&mut self, timeout: Duration, events: &mut Vec<BackendEvent>) {
+        let before = events.len();
         events.extend(self.state.lock().unwrap().events.drain(..));
+        if self.sleep && events.len() == before {
+            std::thread::sleep(timeout.min(Duration::from_millis(1)));
+        }
     }
 
     fn send(&mut self, request: &SendRequest) -> SendOutcome {
