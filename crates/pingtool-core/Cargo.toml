@@ -10,6 +10,12 @@ publish.workspace = true
 # Each feature adds the dependencies that it uses.
 # The versions are in the workspace manifest.
 [dependencies]
+ipnet.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
 
 [lints]
 workspace = true

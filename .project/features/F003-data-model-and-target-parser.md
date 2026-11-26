@@ -1,7 +1,7 @@
 ---
 id: F003
 title: Data model and target parser
-status: planned
+status: done
 phase: P02
 tags: [engine]
 decisions: [ADR-001]
@@ -19,4 +19,7 @@ The types of the data model, and a parser that expands a target text into single
 - IPv4 prefixes /30 and shorter exclude network and broadcast. More than 65 536 targets is an error. IPv6 shorter than /112 is an error.
 
 ## Acceptance
-- Unit tests cover all target forms, the limits, and the error cases.
+- 26 unit tests pass: 9 for the model (defaults, limits, HostPatch, settings.toml round trip, missing keys) and 17 for the target parser.
+- Target tests cover address, hostname, both range forms, CIDR for IPv4 and IPv6, the limit of 65536 targets, the IPv6 /112 limit, and each error.
+- validate() rejects a value outside its limits and names the field. A failed HostPatch does not change the HostConfig.
+- Not in this feature: errors with line numbers. They belong to hostfile.rs (F016).

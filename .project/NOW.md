@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F003 Data model and target parser
+- F002 CI with fmt, clippy, tests, Linux cross builds and ldd check
 
 Next:
-- F002 CI with fmt, clippy, tests, Linux cross builds and ldd check
 - F004 ICMP and ICMPv6 echo packets with payload token
 - F005 Host statistics and state machine
 - F006 Scheduler with epochs and a Clock trait
