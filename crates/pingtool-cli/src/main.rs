@@ -248,7 +248,7 @@ fn write_events(snapshot: &Snapshot, last: u64, out: &mut String) -> u64 {
         let _ = write!(
             out,
             "{{\"time\":\"{}\",\"id\":{},\"target\":",
-            format::rfc3339_utc(event.time),
+            format::rfc3339_local(event.time),
             event.id
         );
         json_string(&event.target, out);
@@ -272,7 +272,7 @@ fn write_table(snapshot: &Snapshot, out: &mut String) {
     let _ = write!(
         out,
         "\n{}  hosts {}",
-        format::rfc3339_utc(snapshot.taken_at),
+        format::rfc3339_local(snapshot.taken_at),
         snapshot.rows.len()
     );
     // DOWN is first, because it needs the most attention.

@@ -132,7 +132,7 @@ Ping two hosts and print the state changes:
     $ printf '192.0.2.1,gateway\nfw01.cyberdyne.example\n' > hosts.csv
     $ pingtool-cli run --hosts hosts.csv --format jsonl
     ICMP datagram socket
-    {"time":"2026-11-26T13:03:11.204Z","id":1,"target":"192.0.2.1","from":"PENDING","to":"UP","reason":null}
+    {"time":"2026-11-26T14:03:11.204+01:00","id":1,"target":"192.0.2.1","from":"PENDING","to":"UP","reason":null}
 
 Measure the engine with 2000 addresses for 20 s:
 

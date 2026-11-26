@@ -52,6 +52,8 @@ pub struct Startup {
     pub hosts_file: Option<PathBuf>,
     /// Problems with the files, for the alert area.
     pub notices: Vec<String>,
+    /// The directory of the events files, or `None`.
+    pub event_dir: Option<PathBuf>,
 }
 
 /// Time for which the bar "Removed n hosts - Undo" stays.
@@ -171,6 +173,7 @@ impl App {
             hosts,
             hosts_file,
             notices,
+            event_dir,
         } = startup;
         let ctx = cc.egui_ctx.clone();
         // The engine thread calls this after each publish. It is the only cause of a
@@ -187,6 +190,7 @@ impl App {
         match result {
             Ok(engine) => {
                 tracing::info!(backend = %engine.backend_info(), "The engine started");
+                engine.send(Command::SetEventDir(event_dir));
                 app.engine = Some(engine);
             }
             Err(err) => {
@@ -769,28 +773,8 @@ impl App {
     fn events_panel(&mut self, ui: &mut Ui) {
         egui::Panel::bottom("events")
             .resizable(true)
-            .default_size(120.0)
-            .show(ui, |ui| {
-                let events = &self.snapshot.events;
-                egui::CollapsingHeader::new(format!("Events ({})", events.len()))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for event in events.iter().rev().take(50) {
-                                ui.horizontal(|ui| {
-                                    ui.label(format::rfc3339_utc(event.time));
-                                    ui.label(event.target.as_ref());
-                                    semantics::state_cell(ui, event.from);
-                                    ui.label("->");
-                                    semantics::state_cell(ui, event.to);
-                                    if let Some(reason) = &event.reason {
-                                        ui.label(reason.as_ref());
-                                    }
-                                });
-                            }
-                        });
-                    });
-            });
+            .default_size(140.0)
+            .show(ui, |ui| crate::eventlog::show(ui, &self.snapshot.events));
     }
 
     fn debug_window(&mut self, ui: &mut Ui) {

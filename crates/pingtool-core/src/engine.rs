@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
@@ -17,7 +18,7 @@ use crate::backend::{
     Backend, BackendEvent, BackendInfo, SendOutcome, SendRequest, StartError, Timing,
 };
 use crate::clock::{Clock, SystemClock};
-use crate::events::{EVENTS_MAX, Event};
+use crate::events::{EVENTS_MAX, Event, EventWriter};
 use crate::model::{HostConfig, HostConfigWithoutId, HostId, HostPatch, Settings};
 use crate::packet::{TOKEN_LEN, Token};
 use crate::resolver::{Resolved, Resolver};
@@ -61,6 +62,9 @@ pub enum Command {
     Select(Option<HostId>),
     /// Replace the settings.
     SetSettings(Settings),
+    /// Write the events to `events-YYYY-MM-DD.csv` in this directory, if `log.csv` is true.
+    /// `None` stops the writing.
+    SetEventDir(Option<PathBuf>),
     /// Stop the engine thread.
     Shutdown,
 }
@@ -238,18 +242,40 @@ struct Probe {
     timed_out: bool,
 }
 
-/// The newest state changes.
+/// The newest state changes, and the writer of the events file.
 struct EventLog {
     recent: VecDeque<Event>,
     seq: u64,
     published: Arc<Vec<Event>>,
     dirty: bool,
+    dir: Option<PathBuf>,
+    writer: Option<EventWriter>,
 }
 
 impl EventLog {
+    /// Starts or stops the writer of the events file.
+    fn configure(&mut self, dir: Option<PathBuf>, enabled: bool) {
+        let wanted = dir.filter(|_| enabled);
+        if wanted == self.dir && (self.writer.is_some() == wanted.is_some()) {
+            return;
+        }
+        // Dropping the old writer writes its queued events first.
+        self.writer = None;
+        self.dir = wanted.clone();
+        if let Some(dir) = wanted {
+            match EventWriter::start(&dir) {
+                Ok(writer) => self.writer = Some(writer),
+                Err(err) => tracing::error!(error = %err, "The events writer did not start"),
+            }
+        }
+    }
+
     fn push(&mut self, mut event: Event) {
         self.seq += 1;
         event.seq = self.seq;
+        if let Some(writer) = &self.writer {
+            writer.write(&event);
+        }
         if self.recent.len() == EVENTS_MAX {
             self.recent.pop_front();
         }
@@ -414,6 +440,8 @@ struct Core<B: Backend, C: Clock> {
     seqs: HashMap<IpAddr, u16>,
     nonce: u32,
     events: EventLog,
+    /// The directory of the events files, also while `log.csv` is false.
+    event_dir: Option<PathBuf>,
     selected: Option<HostId>,
 
     rows: Vec<RowSnapshot>,
@@ -470,7 +498,10 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 seq: 0,
                 published: Arc::new(Vec::new()),
                 dirty: false,
+                dir: None,
+                writer: None,
             },
+            event_dir: None,
             selected: None,
             rows: Vec::new(),
             rebuild_rows: false,
@@ -1024,6 +1055,8 @@ impl<B: Backend, C: Clock> Core<B, C> {
                     Duration::from_secs(settings.resolve.retry_s.into()),
                 );
                 self.settings = settings;
+                let dir = self.events.dir.clone().or_else(|| self.event_dir.clone());
+                self.events.configure(dir, self.settings.log.csv);
                 for host in self.hosts.values_mut() {
                     host.down = state::is_down(
                         host.down,
@@ -1034,6 +1067,10 @@ impl<B: Backend, C: Clock> Core<B, C> {
                     refresh_state(host, &self.settings, now, wall_ms, &mut self.events);
                 }
                 self.changed = true;
+            }
+            Command::SetEventDir(dir) => {
+                self.event_dir = dir.clone();
+                self.events.configure(dir, self.settings.log.csv);
             }
             Command::Shutdown => {}
         }

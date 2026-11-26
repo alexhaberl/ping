@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F018 Events: engine events, CSV writer, event panel
+- F019 Edit hosts dialog and settings dialog
 
 Next:
-- F019 Edit hosts dialog and settings dialog
 - F020 Column choice and zoom
 - F021 Import and export of host lists
 - F022 ICMP errors from the error queue and raw sockets

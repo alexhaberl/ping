@@ -149,5 +149,6 @@ fn load(cli: &Cli) -> app::Startup {
         hosts,
         hosts_file,
         notices,
+        event_dir: paths.map(|paths| paths.data_dir),
     }
 }

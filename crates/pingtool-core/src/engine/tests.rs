@@ -1034,3 +1034,75 @@ fn counts_equal_the_rows_for_each_state() {
         assert_eq!(snapshot.counts[state.index()], rows, "{state}");
     }
 }
+
+#[test]
+fn events_file_has_the_events_of_the_snapshot() {
+    let dir = std::env::temp_dir().join(format!("pingtool-engine-events-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut rig = rig(&[A]);
+    rig.send(Command::SetEventDir(Some(dir.clone())));
+    // UP, then a pause and a resume, then DOWN without replies, then a recovery.
+    rig.run_replying(1000, 300);
+    let id = rig.id(0);
+    rig.send(Command::Pause(vec![id]));
+    rig.send(Command::Resume(vec![id]));
+    rig.answered = rig.sent().len();
+    rig.run(3500);
+    assert_eq!(rig.row(0).state, State::Down);
+    rig.answered = rig.sent().len();
+    rig.run_replying(1000, 300);
+    let snapshot = rig.snap();
+    let expected: Vec<(State, State)> = vec![
+        (State::Pending, State::Up),
+        (State::Up, State::Paused),
+        (State::Paused, State::Up),
+        // One lost probe of a few is above the loss threshold of 5 %.
+        (State::Up, State::Degraded),
+        (State::Degraded, State::Down),
+        (State::Down, State::Degraded),
+    ];
+    assert_eq!(transitions(&snapshot), expected);
+    // The end of the engine writes the queued events.
+    drop(rig);
+
+    let mut lines = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        lines.extend(text.lines().skip(1).map(str::to_owned));
+    }
+    let from_panel: Vec<String> = snapshot
+        .events
+        .iter()
+        .map(|event| {
+            let secs = event.time.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+            crate::events::csv_fields(event, crate::format::utc_offset_s(secs)).join(",")
+        })
+        .collect();
+    assert_eq!(lines, from_panel);
+    assert!(
+        lines[4].ends_with(",DEGRADED,DOWN,no reply"),
+        "{}",
+        lines[4]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_events_file_if_log_csv_is_false() {
+    let dir = std::env::temp_dir().join(format!("pingtool-engine-nolog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut settings = Settings::default();
+    settings.resolve.reverse = false;
+    settings.log.csv = false;
+    let mut rig = rig_with(&[A], settings.clone(), |_| {});
+    rig.send(Command::SetEventDir(Some(dir.clone())));
+    rig.run_replying(100, 300);
+    assert!(!dir.exists());
+    // The setting can start the writing later.
+    settings.log.csv = true;
+    rig.send(Command::SetSettings(settings));
+    rig.send(Command::PauseAll);
+    drop(rig);
+    assert!(dir.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

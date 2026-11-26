@@ -57,9 +57,17 @@ pub fn rfc3339_utc(time: SystemTime) -> String {
 ///
 /// On an operating system without a time zone function, the text is in UTC.
 pub fn rfc3339_local(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    rfc3339_with_offset(time, utc_offset_s(secs))
+}
+
+/// Returns `time` in the RFC 3339 format for the UTC offset `offset` in seconds.
+pub fn rfc3339_with_offset(time: SystemTime, offset: i64) -> String {
     let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = since_epoch.as_secs() as i64;
-    let offset = utc_offset_s(secs);
     let local = secs + offset;
     let (year, month, day) = civil_from_days(local.div_euclid(86_400));
     let rest = local.rem_euclid(86_400);
@@ -74,6 +82,15 @@ pub fn rfc3339_local(time: SystemTime) -> String {
         offset_min / 60,
         offset_min % 60
     )
+}
+
+/// Returns the local date (year, month, day) of `time` for the UTC offset `offset` in seconds.
+pub fn local_date(time: SystemTime, offset: i64) -> (i64, u32, u32) {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    civil_from_days((secs + offset).div_euclid(86_400))
 }
 
 /// Returns the offset of the local time zone from UTC in seconds at the time `secs`.
@@ -181,6 +198,24 @@ mod tests {
             offset.abs() % 3600 / 60
         );
         assert_eq!(&text[23..], expected);
+    }
+
+    #[test]
+    fn rfc3339_with_a_fixed_offset() {
+        let at = UNIX_EPOCH + Duration::from_secs(1_795_698_191) + Duration::from_millis(204);
+        assert_eq!(
+            rfc3339_with_offset(at, 3600),
+            "2026-11-26T14:03:11.204+01:00"
+        );
+        assert_eq!(
+            rfc3339_with_offset(at, -5 * 3600 - 1800),
+            "2026-11-26T07:33:11.204-05:30"
+        );
+        assert_eq!(rfc3339_with_offset(at, 0), "2026-11-26T13:03:11.204+00:00");
+        // 23:30 UTC is the next day at +01:00.
+        let late = UNIX_EPOCH + Duration::from_secs(1_795_735_800);
+        assert_eq!(local_date(late, 0), (2026, 11, 26));
+        assert_eq!(local_date(late, 3600), (2026, 11, 27));
     }
 
     #[test]
