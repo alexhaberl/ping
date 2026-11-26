@@ -5,6 +5,42 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-26
+
+### Added
+
+- A light theme, a dark theme, and the option to follow the theme of the system (View > Theme, `ui.theme`).
+- Three row heights: compact, normal, and comfortable (View > Density, `ui.density`).
+- The optional column "Target / IP" (`target_ip`). It shows an IP target one time. For a name, the tooltip shows the address.
+- "Fit column" and "Fit all columns" in the menu of a column header. pingtool keeps the column widths that you set (`ui.column_widths`).
+- Up, Down, Page Up, Page Down, Home, and End select another row. With Shift, they extend the selection.
+- A row that changes its state is highlighted for 2 s.
+- The tooltip of the "Last 30" column shows the result of the probe under the pointer. The setting `ui.spark_scale_ms` gives all hosts the same RTT scale.
+- The detail panel has the buttons Pause or Resume, Reset counters, Copy IP, and Remove, and it shows the last 10 state changes of the host. **Pin** keeps the panel open (`ui.detail_pinned`).
+- The event panel has column names, a filter for the selected hosts and for the new state, and **Copy** for the shown events as tab-separated text.
+- **Remove DOWN hosts (n)** in the top bar and in the Hosts menu removes all hosts in the state `DOWN`. Undo is available for 10 s.
+- **Settings...** in the top bar.
+- A file picker in the style of pingtool for import and export. **System dialog...** opens the file dialog of the desktop.
+- The import reads the target list of the old Windows tool "Ping Tool" and takes the IPv4 address of each line.
+- The import reads UTF-16 files and Windows code page files.
+- The package installs the icon also as SVG.
+
+### Changed
+
+- A new logo and window icon.
+- The table has centered headers, numbers and addresses in a monospace font, and a State column with a fixed width. New values do not change the column widths. In a narrow window, the name columns get smaller, so that the table needs no horizontal scroll bar.
+- A `DOWN` row has a red background, and its loss is red. A `DEGRADED` row shows the value at or above its threshold in amber. Zero values are dim.
+- The "Last 30" bars use a muted color and a scale in steps of 1, 2, and 5. The scale does not change with each probe.
+- The detail panel shows only when a host is selected, so that the table has more space.
+- The event panel starts collapsed. Its title shows the number of events and the last change to `DOWN`, `UNRESOLVED`, or `STALE`.
+- The filter field has a search icon and a clear button. **Freeze order** is a toggle button.
+- The menu of a row has only actions for that row. Its first line names the hosts that it acts on.
+
+### Fixed
+
+- A right click on a row opens the menu on the first click. Before, the first click selected the row, and only the second click opened the menu. The right click does not change the selection.
+- The arrow keys do not move the selection in the table while a dialog is open.
+
 ## [0.1.0] - 2026-11-26
 
 ### Added
@@ -25,5 +61,6 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - If pingtool cannot open an ICMP socket, it shows the commands that give the permission.
 - The Linux package has an install script, a `.desktop` file, and an icon.
 
-[Unreleased]: https://github.com/scuq/ping/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/scuq/ping/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/scuq/ping/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/scuq/ping/releases/tag/v0.1.0
