@@ -1002,3 +1002,35 @@ fn engine_pings_the_loopback_interface() {
     assert!(engine.loop_age() < Duration::from_millis(500));
     engine.shutdown();
 }
+
+#[test]
+fn counts_equal_the_rows_for_each_state() {
+    let mut rig = rig(&[A, B, "192.0.2.3", "nohost.cyberdyne.example"]);
+    rig.settle(|s| s.rows[3].state == State::Unresolved);
+    rig.send(Command::Pause(vec![rig.core.order[2]]));
+    rig.answered = 0;
+    // Only the first host replies. The second goes down.
+    for _ in 0..350 {
+        rig.clock.advance(Duration::from_millis(10));
+        let sent = rig.sent();
+        let a: IpAddr = A.parse().unwrap();
+        let new: Vec<usize> = (rig.answered..sent.len())
+            .filter(|&index| sent[index].0.addr == a)
+            .collect();
+        for index in new {
+            rig.reply(index, 300);
+        }
+        rig.answered = sent.len();
+        rig.step();
+    }
+    let snapshot = rig.snap();
+    let states: Vec<State> = snapshot.rows.iter().map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        [State::Up, State::Down, State::Paused, State::Unresolved]
+    );
+    for state in State::ALL {
+        let rows = snapshot.rows.iter().filter(|r| r.state == state).count() as u32;
+        assert_eq!(snapshot.counts[state.index()], rows, "{state}");
+    }
+}

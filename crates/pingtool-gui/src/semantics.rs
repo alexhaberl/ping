@@ -12,9 +12,6 @@
 //! - The `DOWN` and `DEGRADED` colors are for states only. Selection, links, and buttons
 //!   use the accent color of egui.
 
-// The table (F013) and the summary bar (F014) use the items that have no caller yet.
-#![allow(dead_code)]
-
 use std::fmt::Write;
 
 use egui::{

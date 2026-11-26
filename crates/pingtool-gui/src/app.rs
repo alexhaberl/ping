@@ -284,6 +284,12 @@ impl App {
                     });
             }
             ui.add_space(2.0);
+            crate::summary::show(
+                ui,
+                &self.snapshot.counts,
+                stale,
+                &mut self.table.filter.state,
+            );
             self.filter_row(ui);
             ui.add_space(2.0);
         });
@@ -292,6 +298,13 @@ impl App {
     /// The text filter and the option "Freeze order".
     fn filter_row(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            if let Some(state) = self.table.filter.state {
+                ui.label(format!("State: {}", state.as_str()));
+                if ui.button("Show all states").clicked() {
+                    self.table.filter.state = None;
+                }
+                ui.separator();
+            }
             ui.label("Filter:");
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.table.filter.text)
