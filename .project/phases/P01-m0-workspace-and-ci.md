@@ -1,7 +1,7 @@
 ---
 id: P01
 title: M0 Workspace and CI
-status: in_progress
+status: done
 ---
 
 ## Goal

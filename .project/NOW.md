@@ -4,7 +4,6 @@ Focus:
 - F013 Host table with virtual rows, sort, filter, selection and sparkline
 
 Next:
-- F012 App shell with layout, status bar, stale banner and privilege dialog
 - F014 Summary bar with state counts and state filter
 - F015 Host actions: add, pause, resume, reset, remove with undo, keys
 - F016 Persistence of settings and host list
