@@ -5,9 +5,11 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-26
+
 ### Changed
 
-- All dialogs have the same frame: a header with an icon, the title, and a close button (×), a body that scrolls, and a footer that stays visible. The primary button has the accent color.
+- All dialogs have the same frame: a header with an icon, the title, and a close button (a filled square, as on the window frame), a body that scrolls, and a footer that stays visible. The primary button has the accent color.
 - Esc, the close button, and a click outside close a dialog. A dialog with unsaved changes asks first: **Discard**, **Keep editing**, or **Save**. **Cancel** discards the changes.
 - The update rate of the window is a choice in Settings > Advanced: Auto, 1 Hz, 2 Hz, or 4 Hz (`ui.update_rate`). Auto is 1 Hz in a farglass session (`XDG_SESSION_DESKTOP=farglass` or `XDG_SESSION_TYPE=web`), else 4 Hz. Each redraw costs the farglass host a compare of the whole window. `ui.update_rate` replaces `ui.publish_ms`. An old `ui.publish_ms` in settings.toml is ignored.
 - The highlight of a state change redraws at the update rate, not at 4 Hz.
@@ -69,6 +71,7 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - If pingtool cannot open an ICMP socket, it shows the commands that give the permission.
 - The Linux package has an install script, a `.desktop` file, and an icon.
 
-[Unreleased]: https://github.com/scuq/ping/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/scuq/ping/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/scuq/ping/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/scuq/ping/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/scuq/ping/releases/tag/v0.1.0

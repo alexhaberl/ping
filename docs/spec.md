@@ -650,7 +650,7 @@ Event panel:
 
 All modal dialogs use one component (`dialog.rs`, ADR-013):
 - Frame: the `raised` surface, a 1 px border, a corner radius of 7, and a small shadow. The application behind it is dimmed.
-- Header, 38 points: a drawn neutral icon, the title, and a close button (×) at the right.
+- Header, 38 points: a drawn neutral icon, the title, and a close button at the right: a filled square, as the close button of the window frame, on a 28 x 24 point area with a flat fill on hover.
 - Body: it scrolls when the window is too low. The header and the footer stay visible.
 - Footer: the secondary actions on the left, then **Cancel**, and the primary action at the right with the accent fill. The primary action is disabled until the input is valid.
 - Close: Esc, ×, and a click outside close a clean dialog. A dialog with unsaved changes stays open on them, and the footer shows "Unsaved changes" with **Discard**, **Keep editing**, and **Save**. **Cancel** discards the changes without a question. The privilege error dialog cannot be closed.
