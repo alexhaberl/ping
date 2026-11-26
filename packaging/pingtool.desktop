@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=pingtool
+GenericName=Ping monitor
+Comment=Monitor many hosts with ICMP echo
+Exec=pingtool
+Icon=pingtool
+Terminal=false
+Categories=Network;Monitor;
+Keywords=ping;icmp;monitor;network;
+StartupWMClass=pingtool
