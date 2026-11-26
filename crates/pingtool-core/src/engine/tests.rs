@@ -15,11 +15,23 @@ const B: &str = "192.0.2.2";
 const NAME: &str = "fw01.cyberdyne.example";
 
 /// A lookup with a fixed table.
-struct Names(HashMap<&'static str, &'static str>);
+/// A lookup with a table that a test can change.
+#[derive(Clone)]
+struct Names(Arc<Mutex<HashMap<&'static str, &'static str>>>);
+
+impl Names {
+    fn set(&self, name: &'static str, addr: Option<&'static str>) {
+        let mut table = self.0.lock().unwrap();
+        match addr {
+            Some(addr) => table.insert(name, addr),
+            None => table.remove(name),
+        };
+    }
+}
 
 impl Lookup for Names {
     fn forward(&self, name: &str) -> Result<Vec<IpAddr>, String> {
-        match self.0.get(name) {
+        match self.0.lock().unwrap().get(name) {
             Some(addr) => Ok(vec![addr.parse().unwrap()]),
             None => Err("Name or service not known".to_owned()),
         }
@@ -38,6 +50,8 @@ struct Rig {
     repaints: Arc<AtomicUsize>,
     /// Number of sent requests that `reply_all` answered.
     answered: usize,
+    /// The lookup table of the resolver.
+    names: Names,
 }
 
 fn config(target: &str) -> HostConfigWithoutId {
@@ -55,12 +69,17 @@ fn rig_with(targets: &[&str], settings: Settings, net_setup: impl FnOnce(&mut Fa
     let backend = FakeBackend::new(clock.clone());
     let net = backend.state.clone();
     net_setup(&mut net.lock().unwrap());
-    let names = Names(HashMap::from([
+    let names = Names(Arc::new(Mutex::new(HashMap::from([
         (NAME, A),
         ("v6.cyberdyne.example", "2001:db8::6"),
-    ]));
-    let resolver =
-        Resolver::with_lookup(names, 1, Duration::from_secs(300), Duration::from_secs(30)).unwrap();
+    ]))));
+    let resolver = Resolver::with_lookup(
+        names.clone(),
+        1,
+        Duration::from_secs(settings.resolve.refresh_s.into()),
+        Duration::from_secs(settings.resolve.retry_s.into()),
+    )
+    .unwrap();
     let (commands, receiver) = unbounded();
     let repaints = Arc::new(AtomicUsize::new(0));
     let counter = repaints.clone();
@@ -83,6 +102,7 @@ fn rig_with(targets: &[&str], settings: Settings, net_setup: impl FnOnce(&mut Fa
         commands,
         repaints,
         answered: 0,
+        names,
     }
 }
 
@@ -1106,4 +1126,112 @@ fn no_events_file_if_log_csv_is_false() {
     drop(rig);
     assert!(dir.exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn continuous(refresh_s: u32, retry_s: u32) -> Settings {
+    let mut settings = Settings::default();
+    settings.resolve.reverse = false;
+    settings.resolve.mode = crate::model::ResolveMode::Continuous;
+    settings.resolve.refresh_s = refresh_s;
+    settings.resolve.retry_s = retry_s;
+    settings
+}
+
+#[test]
+fn continuous_resolve_follows_an_address_change() {
+    let mut rig = rig_with(&[NAME], continuous(5, 30), |_| {});
+    rig.settle(|s| s.rows[0].addr.is_some());
+    rig.run_replying(3000, 300);
+    let before = rig.row(0);
+    assert_eq!(before.addr, Some(A.parse().unwrap()));
+    assert_eq!(before.state, State::Up);
+
+    rig.names.set(NAME, Some(B));
+    rig.run_replying(2500, 300);
+    let snapshot = rig.settle(|s| s.rows[0].addr == Some(B.parse().unwrap()));
+    let row = &snapshot.rows[0];
+    assert!(
+        row.sent > before.sent && row.received >= before.received,
+        "the counters stay"
+    );
+    let event = snapshot.events.last().unwrap();
+    assert_eq!((event.from, event.to), (State::Up, State::Up));
+    assert_eq!(
+        event.reason.as_deref(),
+        Some("Address changed from 192.0.2.1 to 192.0.2.2")
+    );
+
+    // The next probes go to the new address.
+    let sent = rig.sent().len();
+    rig.run_replying(1100, 300);
+    let new: Vec<IpAddr> = rig.sent()[sent..].iter().map(|(r, _)| r.addr).collect();
+    assert!(
+        !new.is_empty() && new.iter().all(|a| *a == B.parse::<IpAddr>().unwrap()),
+        "{new:?}"
+    );
+    assert_eq!(rig.row(0).state, State::Up);
+}
+
+#[test]
+fn once_mode_does_not_look_up_again() {
+    let mut settings = continuous(5, 30);
+    settings.resolve.mode = crate::model::ResolveMode::Once;
+    let mut rig = rig_with(&[NAME], settings, |_| {});
+    rig.settle(|s| s.rows[0].addr.is_some());
+    rig.names.set(NAME, Some(B));
+    rig.run_replying(12_000, 300);
+    std::thread::sleep(Duration::from_millis(50));
+    rig.step();
+    assert_eq!(rig.row(0).addr, Some(A.parse().unwrap()));
+    assert!(rig.core.hosts[&HostId(1)].next_resolve.is_none());
+}
+
+#[test]
+fn failed_lookup_is_tried_again_after_retry_s() {
+    let mut settings = Settings::default();
+    settings.resolve.reverse = false;
+    settings.resolve.retry_s = 3;
+    let name = "later.cyberdyne.example";
+    let mut rig = rig_with(&[name], settings, |_| {});
+    rig.settle(|s| s.rows[0].state == State::Unresolved);
+    rig.names.set(name, Some(A));
+    rig.run(2900);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(rig.row(0).state, State::Unresolved, "not before retry_s");
+    rig.run(200);
+    let snapshot = rig.settle(|s| s.rows[0].addr.is_some());
+    assert_eq!(snapshot.rows[0].state, State::Pending);
+    rig.step();
+    assert_eq!(rig.sent().len(), 1, "the first probe goes out at once");
+}
+
+#[test]
+fn failed_lookup_again_keeps_the_address() {
+    let mut rig = rig_with(&[NAME], continuous(2, 3), |_| {});
+    rig.settle(|s| s.rows[0].addr.is_some());
+    rig.names.set(NAME, None);
+    rig.run_replying(2100, 300);
+    std::thread::sleep(Duration::from_millis(50));
+    rig.run_replying(300, 300);
+    let host = &rig.core.hosts[&HostId(1)];
+    assert_eq!(host.resolve, Resolve::Ok);
+    assert!(host.next_resolve.is_some(), "a new lookup after retry_s");
+    let row = rig.row(0);
+    assert_eq!(row.addr, Some(A.parse().unwrap()));
+    assert_eq!(row.state, State::Up);
+}
+
+#[test]
+fn set_settings_to_continuous_plans_the_lookups() {
+    let mut settings = continuous(5, 30);
+    settings.resolve.mode = crate::model::ResolveMode::Once;
+    let mut rig = rig_with(&[NAME, A], settings.clone(), |_| {});
+    rig.settle(|s| s.rows[0].addr.is_some());
+    settings.resolve.mode = crate::model::ResolveMode::Continuous;
+    rig.send(Command::SetSettings(settings));
+    assert!(rig.core.hosts[&HostId(1)].next_resolve.is_some());
+    assert!(
+        rig.core.hosts[&HostId(2)].next_resolve.is_none(),
+        "an address needs no lookup"
+    );
 }

@@ -19,7 +19,7 @@ use crate::backend::{
 };
 use crate::clock::{Clock, SystemClock};
 use crate::events::{EVENTS_MAX, Event, EventWriter};
-use crate::model::{HostConfig, HostConfigWithoutId, HostId, HostPatch, Settings};
+use crate::model::{HostConfig, HostConfigWithoutId, HostId, HostPatch, ResolveMode, Settings};
 use crate::packet::{TOKEN_LEN, Token};
 use crate::resolver::{Resolved, Resolver};
 use crate::scheduler::{DueSend, DueTimeout, Scheduler};
@@ -209,6 +209,9 @@ struct Host {
     loss_reason: Option<Arc<str>>,
     /// Time of the last completed probe, or of the add, reset, or resume.
     last_result_at: Instant,
+    /// Time of the next forward lookup: after `retry_s` for a failed lookup, after
+    /// `refresh_s` in the mode `continuous`. `None` for an address and while a lookup runs.
+    next_resolve: Option<Instant>,
     dirty: bool,
 }
 
@@ -829,11 +832,31 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 let Some(host) = self.hosts.get_mut(&id) else {
                     return;
                 };
+                let refresh = Duration::from_secs(self.settings.resolve.refresh_s.into());
+                let retry = Duration::from_secs(self.settings.resolve.retry_s.into());
+                let continuous = self.settings.resolve.mode == ResolveMode::Continuous;
                 match result {
                     Ok(addr) => {
                         let first = host.addr.is_none();
+                        if let Some(old) = host.addr.filter(|old| *old != addr) {
+                            // The counters stay. The next probe goes to the new address.
+                            self.events.push(Event {
+                                seq: 0,
+                                time: system_time(wall_ms),
+                                id,
+                                target: host.target.clone(),
+                                from: host.state,
+                                to: host.state,
+                                reason: Some(
+                                    format!("Address changed from {old} to {addr}").into(),
+                                ),
+                            });
+                            host.rev_name = None;
+                            host.dirty = true;
+                        }
                         host.addr = Some(addr);
                         host.resolve = Resolve::Ok;
+                        host.next_resolve = continuous.then(|| now + refresh);
                         if first {
                             // Send the first probe now, not at the next planned time.
                             host.epoch += 1;
@@ -846,9 +869,16 @@ impl<B: Backend, C: Clock> Core<B, C> {
                             self.resolver.reverse(now, addr);
                         }
                     }
+                    Err(text) if host.addr.is_some() && host.resolve == Resolve::Ok => {
+                        // A lookup again failed. The host keeps its address and its probes,
+                        // so that a short fault of DNS does not hide the state of the host.
+                        tracing::info!(target = %host.target, error = %text, "The lookup again failed. The host keeps its address.");
+                        host.next_resolve = Some(now + retry);
+                    }
                     Err(text) => {
                         host.addr = None;
                         host.resolve = Resolve::Failed(text);
+                        host.next_resolve = Some(now + retry);
                     }
                 }
                 refresh_state(host, &self.settings, now, wall_ms, &mut self.events);
@@ -893,6 +923,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 state_since_ms: wall_ms,
                 loss_reason: None,
                 last_result_at: now,
+                next_resolve: None,
                 dirty: true,
             };
             if host.config.paused {
@@ -934,6 +965,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
         }
         host.addr = None;
         host.resolve = Resolve::Pending;
+        host.next_resolve = None;
         self.resolver
             .resolve(now, id, &host.config.target, host.config.family);
         refresh_state(host, &self.settings, now, wall_ms, &mut self.events);
@@ -1064,6 +1096,15 @@ impl<B: Backend, C: Clock> Core<B, C> {
                     Duration::from_secs(settings.resolve.retry_s.into()),
                 );
                 self.settings = settings;
+                // The mode changes the plan of the lookups of the names with an address.
+                let continuous = self.settings.resolve.mode == ResolveMode::Continuous;
+                let refresh = Duration::from_secs(self.settings.resolve.refresh_s.into());
+                for host in self.hosts.values_mut() {
+                    let is_name = host.config.target.parse::<IpAddr>().is_err();
+                    if is_name && host.resolve == Resolve::Ok {
+                        host.next_resolve = continuous.then(|| now + refresh);
+                    }
+                }
                 let dir = self.events.dir.clone().or_else(|| self.event_dir.clone());
                 self.events.configure(dir, self.settings.log.csv);
                 for host in self.hosts.values_mut() {
@@ -1086,8 +1127,26 @@ impl<B: Backend, C: Clock> Core<B, C> {
     }
 
     /// Publishes a snapshot if something changed since the last one.
+    /// Starts the forward lookups that are due. The publish calls it, at 4 Hz.
+    fn resolve_due(&mut self, now: Instant) {
+        let due: Vec<HostId> = self
+            .hosts
+            .iter()
+            .filter(|(_, host)| host.next_resolve.is_some_and(|at| at <= now))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            if let Some(host) = self.hosts.get_mut(&id) {
+                host.next_resolve = None;
+                self.resolver
+                    .resolve(now, id, &host.config.target, host.config.family);
+            }
+        }
+    }
+
     fn publish(&mut self, now: Instant, wall_ms: u64) {
         self.next_publish = now + Duration::from_millis(self.settings.ui.publish_ms.into());
+        self.resolve_due(now);
 
         for host in self.hosts.values_mut() {
             if host.is_stale(now) != (host.state == State::Stale) {
