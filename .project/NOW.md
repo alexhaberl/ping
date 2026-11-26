@@ -5,6 +5,5 @@ Focus:
 
 Next:
 - F026 Network namespace tests for loss, delay, unreachable and permission
-- F028 README and CHANGELOG
 
 Blockers:

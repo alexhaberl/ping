@@ -1,30 +1,51 @@
 # pingtool - monitor many hosts with ICMP echo
 
 pingtool pings up to 2000 hosts at a 1 s interval and shows the state of each host.
-It has a GUI (`pingtool`) and a headless command (`pingtool-cli`).
+It has a GUI (`pingtool`) and a command without a GUI (`pingtool-cli`).
 The two programs use the same engine.
-
-NOTE: The GUI is in work. This file describes `pingtool-cli` and the files of the GUI.
+pingtool runs on Linux (x86_64 and aarch64).
 
 ## Usage
 
+    pingtool [--hosts FILE]
     pingtool-cli run   --hosts FILE [--interval MS] [--timeout MS]
                        [--format table|jsonl] [--duration S]
     pingtool-cli bench --count N [--interval MS] [--duration S]
 
-## Description
+## Install
 
-`run` pings the hosts of a host list until it gets SIGINT or SIGTERM.
-With `--format table` it prints a summary line and one line for each host at each second.
-With `--format jsonl` it prints one JSON object for each state change.
+Download `pingtool-VERSION-linux-ARCH.tar.gz` of your architecture from the releases page.
+Unpack the archive and run the install script:
 
-`bench` pings `N` addresses in `127.0.0.0/8`, from `127.0.0.1` up.
-It prints how exact the send times were, the replies for each second,
-the CPU time of the process, and the peak memory.
+    tar -xzf pingtool-VERSION-linux-ARCH.tar.gz
+    cd pingtool-VERSION-linux-ARCH
+    ./install.sh
+
+The script copies the files to `~/.local` and needs no root:
+
+- `~/.local/bin/pingtool` and `~/.local/bin/pingtool-cli`
+- `~/.local/share/applications/pingtool.desktop`, for the application menu
+- `~/.local/share/icons/hicolor/256x256/apps/pingtool.png`
+
+To install for all users in `/usr/local`, run `sudo ./install.sh --system`.
+
+Some systems do not have `~/.local/bin` in the `PATH`.
+To find out, type `command -v pingtool-cli`. If the command prints nothing, add the directory:
+
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+
+Then open a new terminal.
+Until then, type the full path, for example `~/.local/bin/pingtool-cli`.
+
+The GUI needs glibc 2.28 or later and a working OpenGL driver.
+`pingtool-cli` is a static binary and runs on each Linux system of its architecture.
+
+## Permission
 
 pingtool needs the permission to open an ICMP socket.
 Most current Linux distributions give this permission to all users.
-If `pingtool-cli` stops with exit status 2, do one of these steps.
+If pingtool cannot open an ICMP socket, the GUI shows a dialog, and `pingtool-cli` stops with exit status 2.
+Then do one of these steps, and start pingtool again.
 
 Permit ping sockets for all groups (the `ping` command uses the same setting):
 
@@ -33,57 +54,163 @@ Permit ping sockets for all groups (the `ping` command uses the same setting):
 
 Or give the binary the raw socket capability:
 
-    sudo setcap cap_net_raw+ep /path/to/pingtool-cli
+    sudo setcap cap_net_raw+ep ~/.local/bin/pingtool
 
 NOTE: A capability on a file is lost when you copy or update the file.
+
+The status bar shows the socket type: "ICMP datagram socket" for the first way, "ICMP raw socket" for the second.
+
+## Description
+
+### GUI
+
+Start the GUI from the application menu, or with `pingtool`.
+The GUI keeps its host list in `hosts.csv` (see "Files").
+With `pingtool --hosts FILE`, the GUI uses the hosts of `FILE` and does not change `hosts.csv`.
+
+The window has these parts, from the top:
+
+1. The menu: File, View, Hosts, Help.
+2. The alert area. It shows "Engine not updating" when the data is old, problems with the files, and the bar "Removed n hosts" with Undo.
+3. The add field. Type a target and press Enter, or click **Add hosts...** for many targets.
+4. The summary bar: the number of hosts in each state. Click a state to show only the hosts in that state. Click it again to show all hosts.
+5. The filter field: text that the target, the label, the IP, or the reverse name must contain.
+6. The host table, with the detail panel at the right.
+7. The event panel: the newest state changes first.
+8. The status bar: socket type, number of hosts, probes for each second, data age, and diagnostic counters.
+
+To work with hosts:
+
+- Click a row to select it. Ctrl-click adds a row. Shift-click selects a range.
+- Right-click a row for Pause, Resume, Reset counters, Edit settings, Copy target, Copy IP, and Remove.
+- Click a column header to sort. Click it again to change the direction.
+- Right-click a column header, or select **View > Columns**, to show, hide, or move columns.
+
+Keys (when no text field has the focus):
+
+| Key | Action |
+|---|---|
+| Ctrl+F | Put the focus on the filter |
+| Ctrl+A | Select all hosts that the filter shows |
+| Space | Pause the selected hosts. If all of them have the state `PAUSED`, resume them |
+| Delete | Remove the selected hosts (Undo is available for 10 s) |
+| Enter | Edit the settings of the selected hosts |
+| Ctrl+plus, Ctrl+minus, Ctrl+0 | Change the zoom |
+
+The detail panel shows all values of the first selected host and a plot of the last 600 results.
+A lost probe is a square at the top of the plot.
+
+### States
+
+Each state has a label, a shape, and a color.
+The label and the shape are always visible, so the table is correct also without color.
+
+| State | Shape | Meaning |
+|---|---|---|
+| `DOWN` | Filled square | The host did not reply to 3 consecutive probes (`state.down_after`). |
+| `DEGRADED` | Filled triangle | The host replies, but 5 % or more of the last 100 probes got no reply. Or the average RTT of the last 10 probes is at or above `state.rtt_warn_ms`. |
+| `UP` | Filled circle | The host replies. |
+| `UNRESOLVED` | Square with "?" | pingtool has no address for the target. It sends no probes. |
+| `PENDING` | Circle outline | No probe has a result yet. |
+| `PAUSED` | Two bars | The user paused the host. |
+| `STALE` | Clock | pingtool has no new result. This shows a fault in pingtool, not in the host. |
+
+A `DOWN` host leaves `DOWN` after 1 reply (`state.up_after`).
+The reason column gives the cause of `DOWN` and `UNRESOLVED`, for example "no reply", "Destination Host Unreachable from 192.0.2.1", or "Name or service not known".
+pingtool shows a missing value as `-`, never as 0.
+
+### pingtool-cli
+
+`pingtool-cli run` pings the hosts of a host list until it gets SIGINT or SIGTERM.
+With `--format table`, it prints a summary line and one line for each host at each second.
+With `--format jsonl`, it prints one JSON object for each state change.
+
+`pingtool-cli bench` pings `N` addresses in `127.0.0.0/8`, from `127.0.0.1` up.
+It prints how exact the send times were, the replies for each second, the CPU time, and the peak memory.
+
+`pingtool-cli` prints the table, the JSON lines, and the bench results to stdout.
+It prints the socket type, the lines of the host list with an error, and the errors to stderr.
+
+Both programs write diagnostic messages to stderr, with times in UTC.
+The events file and the JSON lines use the local time.
 
 ## Options
 
 `--hosts FILE`
-: The host list. See "Files".
+: The host list. See "Host list".
 
-`--interval MS`
+`--interval MS` (pingtool-cli)
 : The time between two probes of a host in milliseconds, from 100 to 3600000.
   The default is 1000.
   For `run`, a value in the host list has priority.
 
-`--timeout MS`
+`--timeout MS` (pingtool-cli run)
 : The time after which a probe without a reply is lost, in milliseconds, from 50 to 30000.
   The default is 1000.
   A value in the host list has priority.
 
-`--format table|jsonl`
-: The output of `run`. The default is `table`.
+`--format table|jsonl` (pingtool-cli run)
+: The output. The default is `table`.
 
-`--duration S`
+`--duration S` (pingtool-cli)
 : Stop after `S` seconds.
   `run` has no default and runs until a signal.
   The default for `bench` is 10.
 
-`--count N`
-: The number of addresses for `bench`, from 1 to 1000000.
+`--count N` (pingtool-cli bench)
+: The number of addresses, from 1 to 1000000. This option is necessary for `bench`.
 
-## States
+## Configuration
 
-| State | Meaning |
-|---|---|
-| `UP` | The host replies. |
-| `DEGRADED` | The host replies, but 5 % or more of the last 100 probes are lost. |
-| `DOWN` | The host did not reply to three consecutive probes. |
-| `UNRESOLVED` | The lookup of the hostname failed. |
-| `PENDING` | No probe has a result. |
-| `PAUSED` | The user paused the host. |
-| `STALE` | The engine has no new result for the host. This shows a fault in pingtool. |
+The GUI keeps its settings in `settings.toml`.
+Select **File > Settings...** to change them.
+A key that is missing in the file has its default value.
 
-pingtool shows a missing value as `-`, never as 0.
+| Key | Default | Meaning |
+|---|---|---|
+| `defaults.interval_ms` | 1000 | Interval of new hosts, 100 to 3600000 |
+| `defaults.timeout_ms` | 1000 | Timeout of new hosts, 50 to 30000 |
+| `defaults.payload_len` | 32 | Payload size of new hosts in bytes, 0 to 65000 |
+| `defaults.ttl` | 64 | TTL of new hosts, 1 to 255 |
+| `defaults.dont_fragment` | false | DF flag of new hosts (IPv4) |
+| `defaults.family` | `"any"` | Address family of new hosts: `"any"` (IPv4 first), `"v4"`, or `"v6"` |
+| `state.down_after` | 3 | Consecutive lost probes until `DOWN`, 1 to 1000 |
+| `state.up_after` | 1 | Consecutive replies until a host leaves `DOWN`, 1 to 1000 |
+| `state.loss_warn_pct` | 5.0 | Loss in percent for `DEGRADED`, 0 to 100 |
+| `state.rtt_warn_ms` | 0.0 | Average 10 RTT in milliseconds for `DEGRADED`. 0 turns the check off |
+| `state.loss_window` | 100 | Number of probes of the loss value, 1 to 600 |
+| `resolve.mode` | `"once"` | `"once"`: look up a name one time. `"continuous"`: look it up again after `refresh_s` |
+| `resolve.refresh_s` | 300 | Time until the next lookup in the mode `continuous`, in seconds |
+| `resolve.retry_s` | 30 | Time until the next lookup after a failed lookup, in seconds |
+| `resolve.reverse` | true | Look up the names of the addresses for the column "Name" |
+| `resolve.unresolved_counts_as_lost` | false | Count a failed lookup as a lost probe at each interval |
+| `ui.publish_ms` | 250 | Update interval of the window, 50 to 5000 |
+| `ui.columns` | see below | Visible columns, in their order |
+| `ui.zoom` | 1.0 | Zoom of the window, 0.5 to 3.0 |
+| `log.csv` | true | Write the state changes to the events files |
+
+The column keys are:
+
+    state, target, label, ip, name, rtt, avg10, min, max, avg, jitter, loss,
+    sent, received, lost, late, spark, state_since, reason, interval, timeout,
+    size, ttl, df, reply_ttl
+
+The default is `["state", "target", "ip", "rtt", "avg10", "loss", "sent", "received", "lost", "spark", "state_since", "reason"]`.
+The State column is always visible.
+
+In the mode `continuous`, a name can get a new address.
+pingtool then writes the event "Address changed from A to B", keeps the counters, and pings the new address.
+If a lookup fails for a host that has an address, the host keeps the address.
 
 ## Exit status
+
+`pingtool-cli`:
 
 | Status | Meaning |
 |---|---|
 | 0 | Normal stop. |
 | 1 | Usage error, or the host list has no valid target. |
-| 2 | No ICMP socket opened. |
+| 2 | No ICMP socket opened. See "Permission". |
 
 ## Files
 
@@ -91,13 +218,20 @@ pingtool shows a missing value as `-`, never as 0.
 |---|---|---|
 | `settings.toml` | `$XDG_CONFIG_HOME/pingtool/` (default `~/.config/pingtool/`) | The settings of the GUI |
 | `hosts.csv` | `$XDG_DATA_HOME/pingtool/` (default `~/.local/share/pingtool/`) | The host list of the GUI |
+| `events-YYYY-MM-DD.csv` | `$XDG_DATA_HOME/pingtool/` | The state changes of one local day |
 
 The GUI writes `hosts.csv` 2 s after the last change of the host list, and at the exit.
 It writes a temporary file first and then renames it, so the old file stays complete until the new file is complete.
-With `pingtool --hosts FILE`, the GUI uses the hosts of `FILE` and does not write `hosts.csv`.
 
 If `settings.toml` is not valid, the GUI shows the error, uses the defaults, and does not change the file.
+If you then apply new settings, the GUI first copies the old file to `settings.toml.bak`.
 If lines of `hosts.csv` are not valid, the GUI shows the errors and copies the file to `hosts.csv.bak` before the next write.
+
+An events file has the header `time,id,target,from,to,reason` and one line for each state change.
+The time is in local time with the UTC offset, for example `2026-11-26T14:03:11.204+01:00`.
+A new file starts at local midnight.
+
+## Host list
 
 A host list has one target for each line:
 
@@ -111,36 +245,80 @@ A host list has one target for each line:
 
 An empty field uses the default.
 A header line `target,label,...` is optional.
-`family` is `any`, `v4`, or `v6`. `paused` and `df` are `0` or `1`.
+`family` is `any`, `v4`, or `v6`.
+`df` and `paused` are `0` or `1`.
+A label with a comma must be in double quotes.
 
 A target is one of these:
 
 - An IPv4 or IPv6 address.
 - A hostname.
 - An IPv4 range: `192.0.2.10-192.0.2.20` or `192.0.2.10-20`.
-- A CIDR prefix. For an IPv4 prefix of `/30` or shorter,
-  pingtool does not ping the network address and the broadcast address.
+- A CIDR prefix. For an IPv4 prefix of `/30` or shorter, pingtool does not ping the network address and the broadcast address.
 
 One line can give 65536 targets at most.
 An IPv6 prefix must be `/112` or longer.
-`run` prints each line with an error and its line number to stderr, and uses the other lines.
+pingtool reports each line with an error and its line number, and uses the other lines.
+
+Select **File > Import hosts...** to add the hosts of a file.
+The import skips each host that exists with the same settings.
+Select **File > Export all n hosts...** or **Export n selected hosts...** to write a host list with all fields.
 
 ## Examples
 
-Ping two hosts and print the state changes:
+Ping the loopback address and print each state change:
 
-    $ printf '192.0.2.1,gateway\nfw01.cyberdyne.example\n' > hosts.csv
-    $ pingtool-cli run --hosts hosts.csv --format jsonl
+    $ printf '127.0.0.1,loopback\n' > hosts.csv
+    $ pingtool-cli run --hosts hosts.csv --format jsonl --duration 3
     ICMP datagram socket
-    {"time":"2026-11-26T14:03:11.204+01:00","id":1,"target":"192.0.2.1","from":"PENDING","to":"UP","reason":null}
+    {"time":"2026-11-26T14:03:11.204+01:00","id":1,"target":"127.0.0.1","from":"PENDING","to":"UP","reason":null}
+
+The line "ICMP datagram socket" comes from stderr, the JSON line from stdout.
+
+Print a table at each second, with a host that does not reply (192.0.2.1 is an address for documentation):
+
+    $ printf '127.0.0.1\n192.0.2.1\n' > hosts.csv
+    $ pingtool-cli run --hosts hosts.csv --interval 500 --duration 4
+
+The last table looks like this (shortened):
+
+    STATE      TARGET     IP          RTT (ms) AVG10 (ms) LOSS (%)  SENT  RECV  LOST  REASON
+    UP         127.0.0.1  127.0.0.1       0.05       0.05      0.0     8     8     0  -
+    DOWN       192.0.2.1  192.0.2.1          -          -    100.0     8     0     6  no reply
+
+Start the GUI with a host list for this session only:
+
+    $ pingtool --hosts hosts.csv
 
 Measure the engine with 2000 addresses for 20 s:
 
     $ pingtool-cli bench --count 2000 --duration 20
 
+## Caveats
+
+- pingtool does not support IPv6 link-local addresses (`fe80::/10`), because they need an interface. It reports them as an error.
+- Linux sends about 1 ICMP error for each second to one host. With many unreachable hosts behind one router, some probes get no error. These probes show "no reply" instead of the ICMP text. The state is `DOWN` in both cases.
+- After a "Frag needed and DF set" error, Linux knows the smaller path MTU. The next probes with DF then fail locally with "Frag needed and DF set (local)".
+- The RTT comes from the receive time of the kernel. A step of the system clock gives a wrong RTT. pingtool drops an RTT below 0 or above 60 s.
+- The Windows version and the macOS version do not exist yet.
+
 ## Build
+
+Install Rust 1.95 or later, then:
 
     cargo build --release
 
 The binaries are `target/release/pingtool` and `target/release/pingtool-cli`.
-`docs/spec.md` is the specification.
+
+To test:
+
+    cargo test --workspace
+    tests/netns/run-all.sh target/debug/pingtool-cli
+
+The tests in `tests/netns/` need no root.
+They need user namespaces (`unshare -rn`).
+The loss test also needs `tc` and the kernel module `sch_netem`.
+
+## See also
+
+ping(8), `docs/spec.md` (the specification)
