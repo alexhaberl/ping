@@ -14,10 +14,12 @@ mod semantics;
 mod summary;
 mod table;
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Parser;
-use pingtool_core::{Settings, hostfile};
+use pingtool_core::Settings;
+use pingtool_core::config::{self, Paths};
 
 /// The renderer of this build. See the features in `Cargo.toml`.
 #[cfg(any(feature = "wgpu", all(windows, not(feature = "glow"))))]
@@ -46,17 +48,9 @@ fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let settings = Settings::default();
-    let mut hosts = Vec::new();
-    if let Some(path) = &cli.hosts {
-        let text = std::fs::read_to_string(path).map_err(|err| {
-            anyhow::anyhow!("Cannot read the host list {}: {err}", path.display())
-        })?;
-        let parsed = hostfile::parse(&text, &settings.defaults);
-        for error in &parsed.errors {
-            eprintln!("{}:{}: {}", path.display(), error.line, error.message);
-        }
-        hosts = parsed.hosts;
+    let startup = load(&cli);
+    for notice in &startup.notices {
+        tracing::warn!("{notice}");
     }
 
     let sort = match cli.sort.as_deref() {
@@ -80,15 +74,80 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "pingtool",
         options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::App::new(
-                cc,
-                settings,
-                hosts,
-                cli.quit_after,
-                sort,
-            )))
-        }),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, startup, cli.quit_after, sort)))),
     )
     .map_err(|err| anyhow::anyhow!("The GUI did not start: {err}"))
+}
+
+/// Reads the settings and the host list.
+///
+/// With `--hosts`, the hosts come from that file, and pingtool does not write `hosts.csv`.
+/// Without it, the hosts come from `hosts.csv`. A problem with a file gives a notice and
+/// the defaults. pingtool does not write a broken `settings.toml`.
+fn load(cli: &Cli) -> app::Startup {
+    let mut notices = Vec::new();
+    let paths = Paths::platform();
+    let settings = match &paths {
+        Some(paths) => config::load_settings(&paths.settings()).unwrap_or_else(|err| {
+            notices.push(format!(
+                "The settings were not loaded. pingtool uses the defaults and does not change the file. {err}"
+            ));
+            Settings::default()
+        }),
+        None => {
+            notices.push("The operating system gave no home directory. pingtool does not keep the host list.".to_owned());
+            Settings::default()
+        }
+    };
+
+    let (path, hosts_file) = match (&cli.hosts, &paths) {
+        (Some(path), _) => (Some(path.clone()), None),
+        (None, Some(paths)) => (Some(paths.hosts()), Some(paths.hosts())),
+        (None, None) => (None, None),
+    };
+    let mut hosts = Vec::new();
+    if let Some(path) = &path {
+        match config::load_hosts(path, &settings.defaults) {
+            Ok(parsed) => {
+                for error in &parsed.errors {
+                    eprintln!("{}:{}: {}", path.display(), error.line, error.message);
+                }
+                if !parsed.errors.is_empty() {
+                    let count = parsed.errors.len();
+                    let mut notice = if count == 1 {
+                        format!(
+                            "1 line of {} has an error. pingtool did not add it.",
+                            path.display()
+                        )
+                    } else {
+                        format!(
+                            "{count} lines of {} have an error. pingtool did not add them.",
+                            path.display()
+                        )
+                    };
+                    // The next write of hosts.csv does not have these lines. Keep a copy.
+                    if hosts_file.is_some() {
+                        match config::backup(path) {
+                            Ok(copy) => {
+                                let _ =
+                                    write!(notice, " A copy of the file is in {}.", copy.display());
+                            }
+                            Err(err) => {
+                                let _ = write!(notice, " The copy of the file failed: {err}");
+                            }
+                        }
+                    }
+                    notices.push(notice);
+                }
+                hosts = parsed.hosts;
+            }
+            Err(err) => notices.push(format!("The host list was not loaded. {err}")),
+        }
+    }
+    app::Startup {
+        settings,
+        hosts,
+        hosts_file,
+        notices,
+    }
 }

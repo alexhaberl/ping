@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! # Lines that start with # are comments. Empty lines are ignored.
-//! # target[,label[,interval_ms[,timeout_ms[,payload_len[,ttl[,df]]]]]]
+//! # target[,label[,interval_ms[,timeout_ms[,payload_len[,ttl[,df[,family[,paused]]]]]]]]
 //! fw01.cyberdyne.example,core firewall
 //! 192.0.2.0/28
 //! 192.0.2.100-192.0.2.120,,500,800
@@ -12,11 +12,59 @@
 //! ```
 //!
 //! An empty field uses the default. A header line `target,label,...` is optional.
+//!
+//! The fields `family` (`any`, `v4`, or `v6`) and `paused` (`0` or `1`) are not in the
+//! format of docs/spec.md section 8.3. The export writes them, so a restart keeps them.
 
 use std::collections::HashSet;
 
-use crate::model::{HostConfigWithoutId, HostDefaults};
+use crate::model::{Family, HostConfigWithoutId, HostDefaults};
 use crate::target;
+
+/// The header line of an export.
+pub const HEADER: [&str; 9] = [
+    "target",
+    "label",
+    "interval_ms",
+    "timeout_ms",
+    "payload_len",
+    "ttl",
+    "df",
+    "family",
+    "paused",
+];
+
+/// Returns the text of a host list with all fields of each host.
+///
+/// [`parse`] of the text gives the same hosts, also with other defaults.
+pub fn export(hosts: &[HostConfigWithoutId]) -> String {
+    let mut out = Vec::with_capacity(hosts.len() * 48 + 128);
+    out.extend_from_slice(b"# pingtool host list\n");
+    let mut writer = csv::WriterBuilder::new()
+        .flexible(false)
+        .from_writer(&mut out);
+    let _ = writer.write_record(HEADER);
+    for host in hosts {
+        let family = match host.family {
+            Family::Any => "any",
+            Family::V4 => "v4",
+            Family::V6 => "v6",
+        };
+        let _ = writer.write_record([
+            host.target.as_str(),
+            host.label.as_deref().unwrap_or(""),
+            &host.interval_ms.to_string(),
+            &host.timeout_ms.to_string(),
+            &host.payload_len.to_string(),
+            &host.ttl.to_string(),
+            if host.dont_fragment { "1" } else { "0" },
+            family,
+            if host.paused { "1" } else { "0" },
+        ]);
+    }
+    drop(writer);
+    String::from_utf8(out).unwrap_or_default()
+}
 
 /// A line of a host list that was not imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,10 +147,11 @@ fn parse_record(
     record: &csv::StringRecord,
     defaults: &HostDefaults,
 ) -> Result<Vec<HostConfigWithoutId>, String> {
-    if record.len() > 7 {
+    if record.len() > HEADER.len() {
         return Err(format!(
-            "The line had {} fields. The maximum is 7.",
-            record.len()
+            "The line had {} fields. The maximum is {}.",
+            record.len(),
+            HEADER.len()
         ));
     }
     let field = |index: usize| record.get(index).filter(|text| !text.is_empty());
@@ -119,11 +168,24 @@ fn parse_record(
         }
     }
     let targets = target::expand(field(0).unwrap_or("")).map_err(|err| err.to_string())?;
-    let dont_fragment = match field(6).map(str::to_ascii_lowercase).as_deref() {
-        None => defaults.dont_fragment,
-        Some("1" | "true" | "yes") => true,
-        Some("0" | "false" | "no") => false,
-        Some(text) => return Err(format!("df was \"{text}\". It must be 0 or 1.")),
+    let flag = |name: &str, index: usize, default: bool| -> Result<bool, String> {
+        match field(index).map(str::to_ascii_lowercase).as_deref() {
+            None => Ok(default),
+            Some("1" | "true" | "yes") => Ok(true),
+            Some("0" | "false" | "no") => Ok(false),
+            Some(text) => Err(format!("{name} was \"{text}\". It must be 0 or 1.")),
+        }
+    };
+    let dont_fragment = flag("df", 6, defaults.dont_fragment)?;
+    let paused = flag("paused", 8, false)?;
+    let family = match field(7).map(str::to_ascii_lowercase).as_deref() {
+        None => defaults.family,
+        Some("any") => Family::Any,
+        Some("v4") => Family::V4,
+        Some("v6") => Family::V6,
+        Some(text) => {
+            return Err(format!("family was \"{text}\". It must be any, v4, or v6."));
+        }
     };
     let mut template = HostConfigWithoutId::new("template", defaults);
     template.label = field(1).map(str::to_owned);
@@ -132,6 +194,8 @@ fn parse_record(
     template.payload_len = number("payload_len", field(4), defaults.payload_len)?;
     template.ttl = number("ttl", field(5), defaults.ttl)?;
     template.dont_fragment = dont_fragment;
+    template.family = family;
+    template.paused = paused;
     template.validate().map_err(|err| err.to_string())?;
     Ok(targets
         .into_iter()
@@ -247,7 +311,7 @@ fw01.cyberdyne.example,core firewall
 10.0.0.0/8
 192.0.2.3,,50
 192.0.2.4,,,,,,maybe
-192.0.2.5,a,1000,1000,32,64,0,extra
+192.0.2.5,a,1000,1000,32,64,0,any,0,extra
 192.0.2.6
 ";
         let parsed = parse_default(text);
@@ -274,7 +338,7 @@ fw01.cyberdyne.example,core firewall
         );
         assert_eq!(
             parsed.errors[5].message,
-            "The line had 8 fields. The maximum is 7."
+            "The line had 10 fields. The maximum is 9."
         );
     }
 
@@ -293,6 +357,56 @@ fw01.cyberdyne.example,core firewall
             [("192.0.2.1", 1000), ("192.0.2.1", 500), ("192.0.2.2", 1000)]
         );
         assert_eq!(parsed.duplicates, 4);
+    }
+
+    #[test]
+    fn export_and_import_give_the_same_hosts() {
+        let defaults = HostDefaults::default();
+        let mut hosts = parse(
+            "fw01.cyberdyne.example,\"rack 4, row \"\"B\"\"\"\n192.0.2.0/30,,250,400,1400,3,1\n2001:db8::1\n",
+            &defaults,
+        )
+        .hosts;
+        hosts[0].family = Family::V6;
+        hosts[1].paused = true;
+        hosts[3].family = Family::V4;
+        assert_eq!(hosts[0].label.as_deref(), Some("rack 4, row \"B\""));
+        let text = export(&hosts);
+        assert!(
+            text.starts_with("# pingtool host list\ntarget,label,interval_ms,"),
+            "{text}"
+        );
+
+        // Other defaults do not change the hosts, because the export writes all fields.
+        let other = HostDefaults {
+            interval_ms: 5000,
+            timeout_ms: 300,
+            payload_len: 8,
+            ttl: 9,
+            dont_fragment: true,
+            family: Family::V6,
+        };
+        let parsed = parse(&text, &other);
+        assert_eq!(parsed.errors, []);
+        assert_eq!(parsed.duplicates, 0);
+        assert_eq!(parsed.hosts, hosts);
+    }
+
+    #[test]
+    fn family_and_paused_fields() {
+        let parsed =
+            parse_default("192.0.2.1,,,,,,,v6,1\n192.0.2.2,,,,,,,ipx\n192.0.2.3,,,,,,,,maybe\n");
+        assert_eq!(parsed.hosts.len(), 1);
+        assert_eq!(parsed.hosts[0].family, Family::V6);
+        assert!(parsed.hosts[0].paused);
+        assert_eq!(
+            parsed.errors[0].message,
+            "family was \"ipx\". It must be any, v4, or v6."
+        );
+        assert_eq!(
+            parsed.errors[1].message,
+            "paused was \"maybe\". It must be 0 or 1."
+        );
     }
 
     #[test]

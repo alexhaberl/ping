@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F016 Persistence of settings and host list
+- F017 Detail panel with RTT plot
 
 Next:
-- F017 Detail panel with RTT plot
 - F018 Events: engine events, CSV writer, event panel
 - F019 Edit hosts dialog and settings dialog
 - F020 Column choice and zoom

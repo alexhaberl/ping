@@ -17,16 +17,15 @@ test-util = []
 arc-swap.workspace = true
 crossbeam-channel.workspace = true
 csv.workspace = true
+directories.workspace = true
 dns-lookup.workspace = true
 ipnet.workspace = true
 rand.workspace = true
 serde.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
 toml.workspace = true
+tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

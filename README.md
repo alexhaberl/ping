@@ -4,7 +4,7 @@ pingtool pings up to 2000 hosts at a 1 s interval and shows the state of each ho
 It has a GUI (`pingtool`) and a headless command (`pingtool-cli`).
 The two programs use the same engine.
 
-NOTE: The GUI is in work. This file describes `pingtool-cli`.
+NOTE: The GUI is in work. This file describes `pingtool-cli` and the files of the GUI.
 
 ## Usage
 
@@ -87,10 +87,22 @@ pingtool shows a missing value as `-`, never as 0.
 
 ## Files
 
+| File | Linux path | Content |
+|---|---|---|
+| `settings.toml` | `$XDG_CONFIG_HOME/pingtool/` (default `~/.config/pingtool/`) | The settings of the GUI |
+| `hosts.csv` | `$XDG_DATA_HOME/pingtool/` (default `~/.local/share/pingtool/`) | The host list of the GUI |
+
+The GUI writes `hosts.csv` 2 s after the last change of the host list, and at the exit.
+It writes a temporary file first and then renames it, so the old file stays complete until the new file is complete.
+With `pingtool --hosts FILE`, the GUI uses the hosts of `FILE` and does not write `hosts.csv`.
+
+If `settings.toml` is not valid, the GUI shows the error, uses the defaults, and does not change the file.
+If lines of `hosts.csv` are not valid, the GUI shows the errors and copies the file to `hosts.csv.bak` before the next write.
+
 A host list has one target for each line:
 
     # Lines that start with # are comments. Empty lines are ignored.
-    # target[,label[,interval_ms[,timeout_ms[,payload_len[,ttl[,df]]]]]]
+    # target[,label[,interval_ms[,timeout_ms[,payload_len[,ttl[,df[,family[,paused]]]]]]]]
     fw01.cyberdyne.example,core firewall
     192.0.2.0/28
     192.0.2.100-192.0.2.120,,500,800
@@ -99,6 +111,7 @@ A host list has one target for each line:
 
 An empty field uses the default.
 A header line `target,label,...` is optional.
+`family` is `any`, `v4`, or `v6`. `paused` and `df` are `0` or `1`.
 
 A target is one of these:
 

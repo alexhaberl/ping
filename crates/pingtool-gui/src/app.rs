@@ -2,6 +2,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -36,6 +37,21 @@ pub fn icon() -> egui::IconData {
         width: SIZE,
         height: SIZE,
     }
+}
+
+/// Time between the last change of the host list and the write of `hosts.csv`.
+const SAVE_DELAY: Duration = Duration::from_secs(2);
+
+/// What `main` loaded before the start of the window.
+pub struct Startup {
+    /// The settings.
+    pub settings: Settings,
+    /// The hosts for the engine.
+    pub hosts: Vec<HostConfigWithoutId>,
+    /// The file to write the host list to. `None` if the hosts came from `--hosts`.
+    pub hosts_file: Option<PathBuf>,
+    /// Problems with the files, for the alert area.
+    pub notices: Vec<String>,
 }
 
 /// Time for which the bar "Removed n hosts - Undo" stays.
@@ -132,23 +148,38 @@ pub struct App {
     /// The snapshot number at the time of the last pause.
     pausing_seq: u64,
     undo: Option<Undo>,
+    /// The file that keeps the host list, or `None`.
+    hosts_file: Option<PathBuf>,
+    /// The time of the first change of the host list since the last write.
+    dirty_since: Option<Instant>,
+    /// The time of the last change of the host list.
+    last_change: Option<Instant>,
+    /// Problems with the files. The alert area shows them until the user closes them.
+    notices: Vec<String>,
 }
 
 impl App {
     /// Starts the engine. If the engine does not start, the app shows the start error dialog.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        settings: Settings,
-        hosts: Vec<HostConfigWithoutId>,
+        startup: Startup,
         quit_after: Option<f64>,
         sort: Option<Column>,
     ) -> Self {
+        let Startup {
+            settings,
+            hosts,
+            hosts_file,
+            notices,
+        } = startup;
         let ctx = cc.egui_ctx.clone();
         // The engine thread calls this after each publish. It is the only cause of a
         // repaint other than user input and the watchdog of `stale_limit`.
         let repaint = Box::new(move || ctx.request_repaint());
         let result = Engine::start(settings.clone(), hosts, repaint);
         let mut app = Self::without_engine(settings);
+        app.hosts_file = hosts_file;
+        app.notices = notices;
         app.quit_after = quit_after.map(Duration::from_secs_f64);
         if let Some(column) = sort {
             app.table.sort_by(column);
@@ -190,6 +221,10 @@ impl App {
             pausing: HashSet::new(),
             pausing_seq: 0,
             undo: None,
+            hosts_file: None,
+            dirty_since: None,
+            last_change: None,
+            notices: Vec::new(),
         }
     }
 
@@ -228,6 +263,7 @@ impl App {
             self.pausing.clear();
         }
         let stale = self.engine_stale();
+        self.save_when_due(ui.ctx());
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             self.focus_filter = true;
         }
@@ -355,6 +391,7 @@ impl App {
                         );
                     });
             }
+            self.notices(ui);
             self.undo_bar(ui);
             ui.add_space(2.0);
             self.add_row(ui);
@@ -460,10 +497,82 @@ impl App {
         }
     }
 
-    /// Sends a command to the engine, if it runs.
-    fn send(&self, command: Command) {
+    /// Sends a command to the engine, if it runs. A command that changes the host list
+    /// starts the delay for the write of `hosts.csv`.
+    fn send(&mut self, command: Command) {
+        let changes_hosts = matches!(
+            command,
+            Command::Add(_)
+                | Command::Remove(_)
+                | Command::Update(..)
+                | Command::Pause(_)
+                | Command::Resume(_)
+                | Command::PauseAll
+                | Command::ResumeAll
+        );
         if let Some(engine) = &self.engine {
             engine.send(command);
+            if changes_hosts {
+                let now = Instant::now();
+                self.dirty_since.get_or_insert(now);
+                self.last_change = Some(now);
+            }
+        }
+    }
+
+    /// Writes `hosts.csv` 2 s after the last change.
+    fn save_when_due(&mut self, ctx: &egui::Context) {
+        let Some(last) = self.last_change else {
+            return;
+        };
+        let due = last + SAVE_DELAY;
+        let now = Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.save_hosts();
+    }
+
+    /// Writes the hosts of the newest snapshot to `hosts.csv`.
+    fn save_hosts(&mut self) {
+        self.dirty_since = None;
+        self.last_change = None;
+        let Some(path) = &self.hosts_file else {
+            return;
+        };
+        let hosts: Vec<HostConfigWithoutId> = self.snapshot.rows.iter().map(config_of).collect();
+        match pingtool_core::config::save_hosts(path, &hosts) {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), hosts = hosts.len(), "Saved the host list")
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "The host list was not saved");
+                self.notices
+                    .push(format!("The host list was not saved. {err}"));
+            }
+        }
+    }
+
+    /// Shows the problems with the files. Each has a button to close it.
+    fn notices(&mut self, ui: &mut Ui) {
+        let mut close = None;
+        for (index, notice) in self.notices.iter().enumerate() {
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .inner_margin(4.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(notice);
+                        if ui.small_button("Close").clicked() {
+                            close = Some(index);
+                        }
+                    });
+                });
+        }
+        if let Some(index) = close {
+            self.notices.remove(index);
         }
     }
 
@@ -754,6 +863,17 @@ impl App {
                 over_8ms,
                 "pingtool stops"
             );
+            if self.dirty_since.is_some() {
+                // The last change can be newer than the snapshot. Wait for one more snapshot.
+                let seq = self.snapshot.seq;
+                let start = Instant::now();
+                while engine.snapshot().seq == seq && start.elapsed() < Duration::from_millis(1000)
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                self.snapshot = engine.snapshot();
+                self.save_hosts();
+            }
             engine.shutdown();
         }
     }
@@ -881,6 +1001,41 @@ mod tests {
             app.snapshot.rows.iter().all(|r| !old_ids.contains(&r.id)),
             "new ids"
         );
+    }
+
+    #[test]
+    fn host_list_is_saved_after_a_change_and_loads_again() {
+        let dir = std::env::temp_dir().join(format!("pingtool-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = pingtool_core::config::Paths::under(&dir);
+        let ctx = egui::Context::default();
+
+        let mut app = app_with_engine();
+        app.hosts_file = Some(paths.hosts());
+        app.add_text = "192.0.2.5-7".into();
+        app.add_from_field();
+        wait_for(&mut app, |s| s.rows.len() == 3);
+        select_all(&mut app);
+        app.table
+            .selection
+            .ids
+            .retain(|id| *id == app.snapshot.rows[1].id);
+        app.act(&ctx, RowAction::Pause);
+        wait_for(&mut app, |s| s.counts[State::Paused.index()] == 1);
+
+        // Before the delay nothing is written. After the delay the file has the hosts.
+        app.save_when_due(&ctx);
+        assert!(!paths.hosts().exists());
+        app.last_change = Some(Instant::now() - SAVE_DELAY);
+        app.save_when_due(&ctx);
+        assert!(app.dirty_since.is_none());
+
+        let loaded =
+            pingtool_core::config::load_hosts(&paths.hosts(), &app.settings.defaults).unwrap();
+        let expected: Vec<HostConfigWithoutId> = app.snapshot.rows.iter().map(config_of).collect();
+        assert_eq!(loaded.hosts, expected);
+        assert!(loaded.hosts[1].paused, "the pause is kept");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
