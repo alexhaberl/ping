@@ -67,6 +67,20 @@ pub enum TargetError {
     /// The text is not an address and not a valid hostname.
     #[error("\"{0}\" was not an address and not a valid hostname.")]
     InvalidName(String),
+    /// The text is an IPv6 link-local address. pingtool cannot send to it.
+    #[error("\"{0}\" is an IPv6 link-local address. {LINK_LOCAL_TEXT}")]
+    LinkLocal(String),
+}
+
+/// Why pingtool does not accept a link-local address.
+pub const LINK_LOCAL_TEXT: &str = "pingtool does not support link-local addresses (fe80::/10), because they need an interface. Use a global or a unique local address.";
+
+/// Reports whether `addr` is an IPv6 link-local unicast address (fe80::/10).
+pub fn is_link_local(addr: &IpAddr) -> bool {
+    match addr {
+        IpAddr::V6(v6) => v6.segments()[0] & 0xFFC0 == 0xFE80,
+        IpAddr::V4(_) => false,
+    }
 }
 
 /// Parses one target text and returns all targets that it gives.
@@ -94,7 +108,16 @@ pub fn expand(text: &str) -> Result<Vec<Target>, TargetError> {
         return expand_range(text, start, end.trim());
     }
     if let Ok(addr) = text.parse::<IpAddr>() {
+        if is_link_local(&addr) {
+            return Err(TargetError::LinkLocal(text.to_owned()));
+        }
         return Ok(vec![Target::Addr(addr)]);
+    }
+    // An address with a zone, for example fe80::1%eth0.
+    if let Some((addr, _zone)) = text.split_once('%')
+        && addr.parse::<std::net::Ipv6Addr>().is_ok()
+    {
+        return Err(TargetError::LinkLocal(text.to_owned()));
     }
     if is_hostname(text) {
         return Ok(vec![Target::Name(text.to_owned())]);
@@ -247,6 +270,34 @@ mod tests {
         let long_label = "a".repeat(64);
         assert!(expand(&long_label).is_err());
         assert!(expand(&"a".repeat(63)).is_ok());
+    }
+
+    #[test]
+    fn link_local_addresses_are_an_error() {
+        for text in [
+            "fe80::1",
+            "FE80::abcd",
+            "febf::1",
+            "fe80::1%eth0",
+            "fe80::1%2",
+        ] {
+            assert_eq!(
+                expand(text),
+                Err(TargetError::LinkLocal(text.to_owned())),
+                "{text}"
+            );
+        }
+        assert!(
+            expand("fe80::1")
+                .unwrap_err()
+                .to_string()
+                .contains("need an interface")
+        );
+        // fec0::/10 and fd00::/8 are not link-local.
+        assert!(expand("fec0::1").is_ok());
+        assert!(expand("fd00::1").is_ok());
+        assert!(is_link_local(&"fe80::1".parse().unwrap()));
+        assert!(!is_link_local(&"192.0.2.1".parse().unwrap()));
     }
 
     #[test]

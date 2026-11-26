@@ -223,3 +223,80 @@ fn loopback_2000_hosts_are_up_within_3_seconds() {
     assert!(snapshot.rows.iter().all(|row| row.lost == 0));
     engine.shutdown();
 }
+
+/// IPv6: the address ::1 and a name with only an AAAA record (ip6-loopback in /etc/hosts).
+#[test]
+fn ipv6_loopback_and_a_name_with_only_an_ipv6_address_are_up() {
+    let path = host_file("v6.csv", "::1,literal\nip6-loopback,name\n");
+    let output = cli(&[
+        "run",
+        "--hosts",
+        path.to_str().unwrap(),
+        "--format",
+        "jsonl",
+        "--duration",
+        "1.5",
+    ]);
+    let _ = std::fs::remove_file(&path);
+    if no_icmp(&output) {
+        return;
+    }
+    let out = stdout(&output);
+    if !out.contains("\"target\":\"ip6-loopback\"") && stderr(&output).contains("IPv4 only") {
+        eprintln!("SKIPPED: no IPv6 ICMP socket");
+        return;
+    }
+    for target in ["::1", "ip6-loopback"] {
+        let line = format!("\"target\":\"{target}\",\"from\":\"PENDING\",\"to\":\"UP\"");
+        assert!(
+            out.contains(&line),
+            "{target} is not UP:\n{out}\n{}",
+            stderr(&output)
+        );
+    }
+}
+
+/// The loopback test of docs/spec.md section 10.2 for IPv6. IPv6 has one loopback address,
+/// so 500 hosts use ::1. Each probe has its own sequence number for the address.
+#[test]
+fn loopback_500_hosts_on_ipv6_are_up_within_3_seconds() {
+    let mut settings = Settings::default();
+    settings.resolve.reverse = false;
+    let hosts: Vec<HostConfigWithoutId> = (0..500)
+        .map(|_| HostConfigWithoutId::new("::1", &settings.defaults))
+        .collect();
+    let engine = match Engine::start(settings, hosts, Box::new(|| {})) {
+        Ok(engine) => engine,
+        Err(err) => {
+            eprintln!("SKIPPED: {err}");
+            return;
+        }
+    };
+    if engine.backend_info().v6.is_none() {
+        eprintln!("SKIPPED: no IPv6 ICMP socket");
+        return;
+    }
+    let start = Instant::now();
+    loop {
+        let snapshot = engine.snapshot();
+        if snapshot.counts[State::Up.index()] == 500 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{} of 500 hosts were UP after 3 s, diag {:?}",
+            snapshot.counts[State::Up.index()],
+            snapshot.diag
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let snapshot = engine.snapshot();
+    assert_eq!(snapshot.diag.foreign, 0);
+    assert!(
+        snapshot
+            .rows
+            .iter()
+            .all(|row| row.lost == 0 && row.reply_ttl == Some(64))
+    );
+    engine.shutdown();
+}

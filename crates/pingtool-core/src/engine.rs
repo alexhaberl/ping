@@ -813,9 +813,18 @@ impl<B: Backend, C: Clock> Core<B, C> {
     fn on_resolved(&mut self, result: Resolved, now: Instant, wall_ms: u64) {
         match result {
             Resolved::Forward { id, result } => {
-                let result = result.and_then(|addr| match self.info.unavailable(&addr) {
-                    Some(cause) => Err(cause),
-                    None => Ok(addr),
+                let result = result.and_then(|addr| {
+                    if crate::target::is_link_local(&addr) {
+                        return Err(format!(
+                            "The name resolves to the link-local address {addr}. {}",
+                            crate::target::LINK_LOCAL_TEXT
+                        )
+                        .into());
+                    }
+                    match self.info.unavailable(&addr) {
+                        Some(cause) => Err(cause),
+                        None => Ok(addr),
+                    }
                 });
                 let Some(host) = self.hosts.get_mut(&id) else {
                     return;
