@@ -342,7 +342,7 @@ impl Backend for LinuxBackend {
             }
         }
         let ts = libc::timespec {
-            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_sec: timeout.as_secs() as _,
             tv_nsec: timeout.subsec_nanos() as _,
         };
         // SAFETY: `fds` has two valid entries. ppoll ignores an entry with a negative fd.
