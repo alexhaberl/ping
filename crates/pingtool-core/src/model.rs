@@ -295,7 +295,8 @@ impl Settings {
         check_range("resolve.refresh_s", self.resolve.refresh_s, 1, 86_400)?;
         check_range("resolve.retry_s", self.resolve.retry_s, 1, 86_400)?;
         check_range("ui.publish_ms", self.ui.publish_ms, 50, 5000)?;
-        check_range("ui.zoom", self.ui.zoom, 0.5, 3.0)
+        check_range("ui.zoom", self.ui.zoom, 0.5, 3.0)?;
+        check_range("ui.spark_scale_ms", self.ui.spark_scale_ms, 0, 60_000)
     }
 }
 
@@ -408,6 +409,9 @@ pub struct UiSettings {
     pub theme: ThemeMode,
     /// Row height and spacing of the GUI.
     pub density: Density,
+    /// Top of the RTT scale of the "Last 30" column in milliseconds, the same for all
+    /// hosts. 0 gives each host its own scale.
+    pub spark_scale_ms: u32,
 }
 
 /// The color theme of the GUI.
@@ -461,6 +465,7 @@ impl Default for UiSettings {
             zoom: 1.0,
             theme: ThemeMode::System,
             density: Density::Normal,
+            spark_scale_ms: 0,
         }
     }
 }

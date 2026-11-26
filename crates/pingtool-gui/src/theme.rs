@@ -29,6 +29,8 @@ pub struct Palette {
     pub text_muted: Color32,
     /// Selection frames, links, and focus. Not a state color.
     pub accent: Color32,
+    /// Bars of replies in the "Last 30" column. Muted, and not the `UP` color.
+    pub spark: Color32,
 }
 
 /// The dark theme.
@@ -43,6 +45,7 @@ pub const DARK: Palette = Palette {
     text: Color32::from_rgb(0xDC, 0xE2, 0xE9),
     text_muted: Color32::from_rgb(0x77, 0x83, 0x91),
     accent: Color32::from_rgb(0x60, 0x9C, 0xDE),
+    spark: Color32::from_rgb(0x5E, 0x8C, 0x93),
 };
 
 /// The light theme.
@@ -57,6 +60,7 @@ pub const LIGHT: Palette = Palette {
     text: Color32::from_rgb(0x1E, 0x25, 0x2D),
     text_muted: Color32::from_rgb(0x6B, 0x74, 0x80),
     accent: Color32::from_rgb(0x2F, 0x6F, 0xB5),
+    spark: Color32::from_rgb(0x6A, 0x8C, 0x92),
 };
 
 /// Returns the palette of the dark or the light theme.
@@ -220,6 +224,7 @@ mod tests {
                 p.text,
                 p.text_muted,
                 p.accent,
+                p.spark,
             ];
             for state in State::ALL {
                 let color = crate::semantics::color(state, dark);

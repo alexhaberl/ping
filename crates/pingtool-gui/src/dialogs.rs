@@ -734,7 +734,7 @@ pub struct SettingsDialog {
 }
 
 /// The numbers of the settings dialog: key, label, and a function that reads the value.
-const NUMBER_KEYS: [(&str, &str); 13] = [
+const NUMBER_KEYS: [(&str, &str); 14] = [
     ("defaults.interval_ms", "Interval for new hosts (ms)"),
     ("defaults.timeout_ms", "Timeout for new hosts (ms)"),
     ("defaults.payload_len", "Payload size for new hosts (bytes)"),
@@ -754,6 +754,10 @@ const NUMBER_KEYS: [(&str, &str); 13] = [
     ("resolve.retry_s", "Lookup again after a failure (s)"),
     ("ui.publish_ms", "Snapshot interval (ms)"),
     ("ui.zoom", "Zoom factor"),
+    (
+        "ui.spark_scale_ms",
+        "Last 30 scale (ms), 0 is one scale per host",
+    ),
 ];
 
 fn number_text(settings: &Settings, key: &str) -> String {
@@ -771,6 +775,7 @@ fn number_text(settings: &Settings, key: &str) -> String {
         "resolve.retry_s" => settings.resolve.retry_s.to_string(),
         "ui.publish_ms" => settings.ui.publish_ms.to_string(),
         "ui.zoom" => settings.ui.zoom.to_string(),
+        "ui.spark_scale_ms" => settings.ui.spark_scale_ms.to_string(),
         _ => String::new(),
     }
 }
@@ -800,6 +805,7 @@ fn set_number(settings: &mut Settings, key: &str, label: &str, text: &str) -> Re
         "resolve.retry_s" => settings.resolve.retry_s = int(text)?,
         "ui.publish_ms" => settings.ui.publish_ms = int(text)?,
         "ui.zoom" => settings.ui.zoom = float(text)?,
+        "ui.spark_scale_ms" => settings.ui.spark_scale_ms = int(text)?,
         _ => {}
     }
     Ok(())

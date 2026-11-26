@@ -402,6 +402,7 @@ impl App {
             self.applied_theme = self.settings.ui.theme;
         }
         self.table.density = self.settings.ui.density;
+        self.table.spark_scale_ms = self.settings.ui.spark_scale_ms;
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             self.focus_filter = true;
         }

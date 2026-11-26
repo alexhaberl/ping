@@ -191,6 +191,7 @@ A key that is missing in the file has its default value.
 | `ui.column_widths` | empty | Column widths in points that you set, by column key. "Fit column" in the header menu removes a width |
 | `ui.zoom` | 1.0 | Zoom of the window, 0.5 to 3.0 |
 | `ui.theme` | `"system"` | `"system"`, `"light"`, or `"dark"`. View > Theme also sets it |
+| `ui.spark_scale_ms` | 0 | Top of the "Last 30" RTT scale in milliseconds, the same for all hosts, 0 to 60000. 0 gives each host its own scale |
 | `ui.density` | `"normal"` | Row height of the table: `"compact"` 20, `"normal"` 23, `"comfortable"` 27 points |
 | `log.csv` | true | Write the state changes to the events files |
 

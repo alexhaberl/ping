@@ -835,6 +835,8 @@ pub struct Table {
     pub columns: Vec<Column>,
     /// Row height setting.
     pub density: pingtool_core::model::Density,
+    /// Fixed top of the sparkline scale in milliseconds. 0 gives each host its own scale.
+    pub spark_scale_ms: u32,
     /// Widths that the user set, by column key. A column without an entry gets its fit.
     pub widths: BTreeMap<String, f32>,
     /// The fitted start widths of `columns`, and the columns and the host count they are for.
@@ -874,6 +876,7 @@ impl Table {
             selection: Selection::default(),
             columns: columns_from_keys(column_keys),
             density: pingtool_core::model::Density::Normal,
+            spark_scale_ms: 0,
             widths: BTreeMap::new(),
             fit: Fit::default(),
             generation: 0,
@@ -1015,8 +1018,10 @@ impl Table {
             sort,
             buf,
             changed_at,
+            spark_scale_ms,
             ..
         } = self;
+        let spark_scale_us = spark_scale_ms.saturating_mul(1000);
         builder
             .header(row_height, |mut header| {
                 for (i, &column) in columns.iter().enumerate() {
@@ -1075,7 +1080,11 @@ impl Table {
                                 let rect = ui.max_rect().expand2(0.5 * spacing);
                                 ui.painter().rect_filled(rect, 0.0, tint);
                             }
-                            cell(ui, column, row, state, thresholds, now, buf);
+                            if column == Column::Spark {
+                                sparkline(ui, row, spark_scale_us);
+                            } else {
+                                cell(ui, column, row, state, thresholds, now, buf);
+                            }
                             if stale {
                                 semantics::hatch(ui.painter(), ui.max_rect(), dark);
                             }
@@ -1421,7 +1430,7 @@ fn cell(
             return;
         }
         Column::Spark => {
-            sparkline(ui, row);
+            sparkline(ui, row, 0);
             return;
         }
         Column::StateSince => {
@@ -1561,38 +1570,67 @@ fn is_zero(column: Column, row: &RowSnapshot) -> bool {
     }
 }
 
-/// Draws the last 30 results as vertical bars. A higher bar is a larger RTT. A lost probe is
-/// a bar of full height in the `DOWN` color.
-fn sparkline(ui: &mut Ui, row: &RowSnapshot) {
+/// Returns the top of the sparkline scale for a largest RTT of `max_us` microseconds: the
+/// next value of the series 1, 2, 5, 10, 20, 50, ... at or above it, at least 0.1 ms.
+///
+/// The scale changes only when the largest RTT crosses a step, not for each new probe.
+pub fn spark_scale(max_us: u32) -> u32 {
+    let mut step: u32 = 100;
+    loop {
+        for factor in [1, 2, 5] {
+            let top = step.saturating_mul(factor);
+            if top >= max_us || top == u32::MAX {
+                return top;
+            }
+        }
+        step = step.saturating_mul(10);
+    }
+}
+
+/// Draws the last 30 results as vertical bars, the newest at the right.
+///
+/// - A reply is a muted bar. Its height is the RTT on the scale of [`spark_scale`], or on
+///   `fixed_us` if it is not 0.
+/// - A lost probe is a bar of full height in the `DOWN` color.
+/// - Positions without a result are empty above a faint base line.
+///
+/// The tooltip shows the probe under the pointer and the scale.
+fn sparkline(ui: &mut Ui, row: &RowSnapshot, fixed_us: u32) {
     let size = Vec2::new(
         ui.available_width().max(SPARK_LEN as f32),
         ui.available_height(),
     );
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let dark = ui.visuals().dark_mode;
+    let palette = crate::theme::palette(dark);
+    let rect = rect.shrink2(Vec2::new(2.0, 3.0));
+    let painter = ui.painter();
+    painter.hline(
+        rect.x_range(),
+        rect.bottom(),
+        egui::Stroke::new(crate::theme::STROKE, palette.border),
+    );
     let count = usize::from(row.spark_len);
     if count == 0 {
         return;
     }
-    let dark = ui.visuals().dark_mode;
     let lost_color = semantics::color(State::Down, dark);
-    let ok_color = ui.visuals().text_color().gamma_multiply(0.6);
-    let max = row
-        .spark
-        .iter()
-        .flatten()
-        .max()
-        .copied()
-        .unwrap_or(1)
-        .max(1) as f32;
-    let rect = rect.shrink2(Vec2::new(0.0, 2.0));
+    let top = if fixed_us > 0 {
+        fixed_us
+    } else {
+        spark_scale(row.spark.iter().flatten().max().copied().unwrap_or(0))
+    };
     let step = rect.width() / SPARK_LEN as f32;
     let bar = (step - 1.0).max(1.0);
-    let painter = ui.painter();
     for (i, value) in row.spark.iter().enumerate().skip(SPARK_LEN - count) {
         let left = rect.left() + i as f32 * step;
         let (height, color) = match value {
-            // At least 2 points, so a small RTT is still visible.
-            Some(rtt) => ((*rtt as f32 / max * rect.height()).max(2.0), ok_color),
+            // At least 2 points, so a small RTT is still visible. A larger RTT than a fixed
+            // scale is cut at the top.
+            Some(rtt) => (
+                (*rtt as f32 / top as f32 * rect.height()).clamp(2.0, rect.height()),
+                palette.spark,
+            ),
             None => (rect.height(), lost_color),
         };
         let bar_rect = Rect::from_min_max(
@@ -1601,6 +1639,36 @@ fn sparkline(ui: &mut Ui, row: &RowSnapshot) {
         );
         painter.rect_filled(bar_rect, 0.0, color);
     }
+    response.on_hover_ui_at_pointer(|ui| {
+        let pointer = ui.ctx().pointer_latest_pos().unwrap_or_default();
+        let index = ((pointer.x - rect.left()) / step).floor();
+        let mut text = String::new();
+        if index >= 0.0 && (index as usize) < SPARK_LEN && index as usize >= SPARK_LEN - count {
+            let index = index as usize;
+            let age = SPARK_LEN - 1 - index;
+            let _ = write!(text, "Probe {} of {count}", count - age);
+            if age == 0 {
+                text.push_str(" (newest)");
+            }
+            text.push_str(": ");
+            match row.spark[index] {
+                Some(rtt) => {
+                    format::rtt_ms(Some(rtt), &mut text);
+                    text.push_str(" ms");
+                }
+                None => text.push_str("lost"),
+            }
+            text.push('\n');
+        }
+        text.push_str("Scale 0 to ");
+        format::rtt_ms(Some(top), &mut text);
+        text.push_str(if fixed_us > 0 {
+            " ms, the same for all hosts"
+        } else {
+            " ms for this host"
+        });
+        ui.label(text);
+    });
 }
 
 #[cfg(test)]
@@ -2219,6 +2287,20 @@ mod tests {
         );
         r.loss_pct = Some(0.0);
         assert!(is_zero(Column::Loss, &r) && is_zero(Column::Lost, &r));
+    }
+
+    #[test]
+    fn spark_scale_steps_with_1_2_5() {
+        assert_eq!(spark_scale(0), 100);
+        assert_eq!(spark_scale(100), 100);
+        assert_eq!(spark_scale(101), 200);
+        assert_eq!(spark_scale(450), 500);
+        assert_eq!(spark_scale(501), 1000);
+        assert_eq!(spark_scale(1_900), 2_000);
+        assert_eq!(spark_scale(42_000), 50_000);
+        assert_eq!(spark_scale(u32::MAX), u32::MAX);
+        // New probes in the same step keep the scale.
+        assert_eq!(spark_scale(1_100), spark_scale(1_900));
     }
 
     #[test]

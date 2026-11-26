@@ -201,6 +201,7 @@ Global settings in `settings.toml`:
 | `ui.column_widths` | empty | Column widths in points that the user set, by column key |
 | `ui.zoom` | 1.0 | GUI zoom factor |
 | `ui.theme` | `system` | `system`, `light`, or `dark` |
+| `ui.spark_scale_ms` | 0 | Top of the "Last 30" scale for all hosts, 0 to 60000. 0 gives each host its own scale |
 | `ui.density` | `normal` | Row height: `compact` 20, `normal` 23, `comfortable` 27 points |
 | `log.csv` | true | Write state-change events to a CSV file |
 
@@ -594,7 +595,14 @@ Selection:
 - Ctrl+A selects all visible rows after the filter.
 - The selection survives sorts, filters, and new snapshots, because it uses `HostId`.
 
-Sparkline: draw the 30 values of `spark` with the painter as vertical bars. A lost probe is a bar in the `DOWN` color at full height.
+Sparkline: draw the 30 values of `spark` with the painter as vertical bars, the newest at the right.
+
+- A reply is a bar in the muted spark color of the theme, not the `UP` color.
+- A lost probe is a bar in the `DOWN` color at full height.
+- A position without a result is empty above a faint base line.
+- The scale tops at the next value of 1, 2, 5, 10, 20, 50, ... (in units of 0.1 ms) at or above the largest RTT. So it changes only when the largest RTT crosses a step.
+- `ui.spark_scale_ms` above 0 gives all hosts the same scale, for a comparison between hosts. A larger RTT is cut at the top.
+- The tooltip shows the probe under the pointer ("Probe 28 of 30: 0.42 ms" or "lost") and the scale.
 
 Context menu on a row (it acts on the selection):
 
