@@ -725,6 +725,8 @@ pub enum RowAction {
     CopyIp,
     /// Remove the hosts.
     Remove,
+    /// Remove all hosts in the state `DOWN`, also those that are not selected.
+    RemoveDown,
 }
 
 /// What happened in one frame of the table.
@@ -1011,6 +1013,11 @@ impl Table {
         let mut right_clicked = None;
         let mut action = None;
         let selected_count = self.selection.ids.len();
+        let down = if stale {
+            0
+        } else {
+            snapshot.counts[State::Down.index()] as usize
+        };
         let Self {
             columns,
             view,
@@ -1100,7 +1107,7 @@ impl Table {
                     // A right click on a row that is not selected selects only that row.
                     let count = if selected { selected_count } else { 1 };
                     response.context_menu(|ui| {
-                        if let Some(chosen) = context_menu(ui, count) {
+                        if let Some(chosen) = context_menu(ui, count, down) {
                             action = Some(chosen);
                             ui.close();
                         }
@@ -1310,7 +1317,10 @@ impl Table {
 }
 
 /// Shows the items of the context menu for `count` hosts. Returns the selected action.
-fn context_menu(ui: &mut Ui, count: usize) -> Option<RowAction> {
+///
+/// `down` is the number of hosts in the state `DOWN`. With old data it is 0, so that the
+/// menu does not remove hosts on a state that is not current.
+fn context_menu(ui: &mut Ui, count: usize, down: usize) -> Option<RowAction> {
     let hosts = if count == 1 {
         "1 host".to_owned()
     } else {
@@ -1331,6 +1341,17 @@ fn context_menu(ui: &mut Ui, count: usize) -> Option<RowAction> {
     item(ui, "Copy IP".to_owned(), RowAction::CopyIp);
     ui.separator();
     item(ui, format!("Remove {hosts}"), RowAction::Remove);
+    let text = match down {
+        1 => "Remove the 1 DOWN host".to_owned(),
+        n => format!("Remove all {n} DOWN hosts"),
+    };
+    if ui
+        .add_enabled(down > 0, egui::Button::new(text))
+        .on_hover_text("Removes every host in the state DOWN, also hosts that are not selected or not shown. Undo is available for 10 s.")
+        .clicked()
+    {
+        chosen = Some(RowAction::RemoveDown);
+    }
     chosen
 }
 

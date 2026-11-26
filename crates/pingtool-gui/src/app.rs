@@ -1083,6 +1083,17 @@ impl App {
         });
     }
 
+    /// Returns the hosts in the state `DOWN`, in the order of the snapshot. A host that the
+    /// user paused in this frame is not `DOWN` any more.
+    fn down_hosts(&self) -> Vec<HostId> {
+        self.snapshot
+            .rows
+            .iter()
+            .filter(|r| r.state == State::Down && !self.pausing.contains(&r.id))
+            .map(|r| r.id)
+            .collect()
+    }
+
     /// Keeps the detail panel open without a selection, or not, and saves the setting.
     fn set_detail_pinned(&mut self, pinned: bool) {
         if self.settings.ui.detail_pinned != pinned {
@@ -1094,6 +1105,11 @@ impl App {
 
     /// Does an action of the context menu for the selected hosts.
     fn act(&mut self, ctx: &egui::Context, action: RowAction) {
+        if action == RowAction::RemoveDown {
+            let ids = self.down_hosts();
+            self.remove(&ids);
+            return;
+        }
         let ids = self.table.selected_in_order();
         self.act_on(ctx, ids, action);
     }
@@ -1131,6 +1147,10 @@ impl App {
                 ctx.copy_text(text.join("\n"));
             }
             RowAction::Remove => self.remove(&ids),
+            RowAction::RemoveDown => {
+                let ids = self.down_hosts();
+                self.remove(&ids);
+            }
         }
     }
 
@@ -1481,6 +1501,43 @@ mod tests {
             app.snapshot.rows.iter().all(|r| !old_ids.contains(&r.id)),
             "new ids"
         );
+    }
+
+    #[test]
+    fn remove_down_removes_every_down_host_and_not_the_selection() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_engine();
+        let mut settings = app.settings.clone();
+        settings.state.down_after = 1;
+        app.apply_settings(settings);
+        // The fake backend gives no replies, so active hosts go DOWN.
+        let mut hosts: Vec<HostConfigWithoutId> = ["192.0.2.1", "192.0.2.2", "192.0.2.3"]
+            .iter()
+            .map(|t| {
+                let mut h = HostConfigWithoutId::new(t, &app.settings.defaults);
+                h.interval_ms = 100;
+                h.timeout_ms = 50;
+                h
+            })
+            .collect();
+        hosts[2].paused = true;
+        app.send(Command::Add(hosts));
+        wait_for(&mut app, |s| s.counts[State::Down.index()] == 2);
+        let paused = app
+            .snapshot
+            .rows
+            .iter()
+            .find(|r| r.state == State::Paused)
+            .unwrap()
+            .id;
+        app.table.selection.ids = HashSet::from([paused]);
+
+        app.act(&ctx, RowAction::RemoveDown);
+        assert_eq!(app.undo.as_ref().unwrap().hosts.len(), 2);
+        wait_for(&mut app, |s| s.rows.len() == 1);
+        assert_eq!(app.snapshot.rows[0].id, paused);
+        app.undo_remove();
+        wait_for(&mut app, |s| s.rows.len() == 3);
     }
 
     #[test]

@@ -612,6 +612,7 @@ Context menu on a row (it acts on the selection):
 - Edit settings...
 - Copy target, Copy IP
 - Remove
+- Remove all *n* DOWN hosts: it acts on all hosts in the state `DOWN`, not on the selection. It is disabled when no host is `DOWN` or when the data is old. The undo bar of 6.3 follows.
 
 Keys:
 
