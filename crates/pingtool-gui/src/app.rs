@@ -12,6 +12,7 @@ use pingtool_core::{
     State, format, target,
 };
 
+use crate::dialog::{Dialog, Icon, Part};
 use crate::dialogs::{self, AddDialog, EditDialog, SettingsDialog, StartErrorAction};
 use crate::filepicker;
 use crate::semantics;
@@ -282,6 +283,9 @@ pub struct App {
     pub screenshot: Option<(PathBuf, bool)>,
     /// Select the host with this target when it shows in the snapshot.
     pub select_target: Option<String>,
+    /// The dialog to open when the table has rows: settings, add, edit, or import. For
+    /// screenshots.
+    pub open_dialog: Option<String>,
     /// Number of frames since the start. The log at the exit gives it.
     frames: u64,
     /// Text buffer for numbers. The app uses it again in each frame.
@@ -400,6 +404,7 @@ impl App {
             quit_after: None,
             screenshot: None,
             select_target: None,
+            open_dialog: None,
             frames: 0,
             text: String::with_capacity(256),
             table,
@@ -586,6 +591,20 @@ impl App {
             self.table.selection.ids = HashSet::from([row.id]);
             self.send(Command::Select(Some(row.id)));
             self.select_target = None;
+        }
+        if !self.snapshot.rows.is_empty()
+            && let Some(name) = self.open_dialog.take()
+        {
+            match name.as_str() {
+                "settings" => self.settings_dialog.open(&self.settings),
+                "add" => self.add_dialog.open(&self.settings.defaults),
+                "edit" => {
+                    let rows: Vec<_> = self.snapshot.rows.iter().take(3).collect();
+                    self.edit_dialog.open(&rows);
+                }
+                "import" => self.pick_import(),
+                _ => {}
+            }
         }
         if let Some(limit) = self.quit_after {
             let elapsed = self.started.elapsed();
@@ -1000,40 +1019,37 @@ impl App {
         let Some(report) = &self.import_report else {
             return;
         };
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("import_report")).show(ui.ctx(), |ui| {
-            ui.set_max_width(620.0);
-            ui.heading("Import");
-            ui.label(report.path.display().to_string());
-            let parsed = &report.parsed;
-            if parsed.legacy {
-                ui.label(
-                    "Target list of the old Ping Tool: only the IPv4 address of each line was read.",
-                );
-            }
-            ui.label(format!(
-                "{} hosts added, {} duplicate targets skipped, {} lines with an error",
-                parsed.hosts.len(),
-                parsed.duplicates,
-                parsed.errors.len()
-            ));
-            if !parsed.errors.is_empty() {
-                egui::ScrollArea::vertical()
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        for error in &parsed.errors {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                format!("Line {}: {}", error.line, error.message),
-                            );
-                        }
+        let event = Dialog::new("import_report", "Import", Icon::Import)
+            .width(theme::WIDTH_MESSAGE)
+            .show(ui.ctx(), |ui, part, footer| match part {
+                Part::Body => {
+                    ui.label(RichText::new(report.path.display().to_string()).monospace());
+                    let parsed = &report.parsed;
+                    if parsed.legacy {
+                        ui.label(
+                            "Target list of the old Ping Tool: only the IPv4 address of each line was read.",
+                        );
+                    }
+                    ui.label(format!(
+                        "{} hosts added, {} duplicate targets skipped, {} lines with an error",
+                        parsed.hosts.len(),
+                        parsed.duplicates,
+                        parsed.errors.len()
+                    ));
+                    for error in &parsed.errors {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            format!("Line {}: {}", error.line, error.message),
+                        );
+                    }
+                }
+                Part::Footer => {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        footer.close(ui);
                     });
-            }
-            if ui.button("Close").clicked() {
-                close = true;
-            }
-        });
-        if close || modal.should_close() {
+                }
+            });
+        if event.closes() {
             self.import_report = None;
         }
     }

@@ -31,6 +31,10 @@ pub struct Palette {
     pub accent: Color32,
     /// Bars of replies in the "Last 30" column. Muted, and not the `UP` color.
     pub spark: Color32,
+    /// Background of a dialog: a little lighter than the panels, so it stands out.
+    pub raised: Color32,
+    /// Text on an accent fill, for example on the primary button of a dialog.
+    pub on_accent: Color32,
 }
 
 /// The dark theme.
@@ -46,6 +50,8 @@ pub const DARK: Palette = Palette {
     text_muted: Color32::from_rgb(0x77, 0x83, 0x91),
     accent: Color32::from_rgb(0x60, 0x9C, 0xDE),
     spark: Color32::from_rgb(0x5E, 0x8C, 0x93),
+    raised: Color32::from_rgb(0x23, 0x28, 0x2F),
+    on_accent: Color32::from_rgb(0x0E, 0x14, 0x1B),
 };
 
 /// The light theme.
@@ -61,6 +67,8 @@ pub const LIGHT: Palette = Palette {
     text_muted: Color32::from_rgb(0x6B, 0x74, 0x80),
     accent: Color32::from_rgb(0x2F, 0x6F, 0xB5),
     spark: Color32::from_rgb(0x6A, 0x8C, 0x92),
+    raised: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    on_accent: Color32::from_rgb(0xFF, 0xFF, 0xFF),
 };
 
 /// Returns the palette of the dark or the light theme.
@@ -107,6 +115,44 @@ pub const HEIGHT_PICKER_LIST: f32 = 320.0;
 pub const HEIGHT_EVENTS: f32 = 160.0;
 /// Smallest width of the detail panel.
 pub const WIDTH_DETAIL_MIN: f32 = 240.0;
+/// Corner radius of a dialog.
+pub const RADIUS_DIALOG: u8 = 7;
+/// Height of the dialog header: icon, title, and close button.
+pub const HEIGHT_DIALOG_HEADER: f32 = 38.0;
+/// Inner margin of the dialog body and footer.
+pub const MARGIN_DIALOG: i8 = 12;
+/// Height of a text field or a button in a dialog.
+pub const HEIGHT_INPUT: f32 = 26.0;
+/// Width of a number field in a dialog.
+pub const WIDTH_NUMBER: f32 = 114.0;
+/// Width of the label column of a dialog form. All sections use it, so they line up.
+pub const WIDTH_LABEL: f32 = 230.0;
+/// Width of the settings dialog.
+pub const WIDTH_SETTINGS: f32 = 560.0;
+/// Width of the add dialog.
+pub const WIDTH_ADD_DIALOG: f32 = 580.0;
+/// Width of the edit dialog.
+pub const WIDTH_EDIT_DIALOG: f32 = 520.0;
+/// Width of a message dialog: the import report and the start error.
+pub const WIDTH_MESSAGE: f32 = 620.0;
+/// Highest body height of a dialog. A smaller window gives a smaller body.
+pub const HEIGHT_DIALOG_BODY: f32 = 520.0;
+
+/// Returns the shadow of a dialog: small and soft.
+pub fn dialog_shadow() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
+        color: Color32::from_black_alpha(60),
+    }
+}
+
+/// Returns the color that dims the application behind a dialog.
+pub fn backdrop() -> Color32 {
+    Color32::from_black_alpha(110)
+}
+
 /// Opacity factor of an item without value, for example a summary item with count 0.
 pub const DIM: f32 = 0.35;
 
@@ -142,7 +188,7 @@ pub fn visuals(dark: bool) -> Visuals {
     v.window_corner_radius = CornerRadius::same(RADIUS + 1);
     v.menu_corner_radius = CornerRadius::same(RADIUS);
     v.selection.bg_fill = p.selected;
-    v.selection.stroke = Stroke::new(STROKE, p.accent);
+    v.selection.stroke = Stroke::new(1.5, p.accent);
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.panel;
@@ -152,6 +198,8 @@ pub fn visuals(dark: bool) -> Visuals {
     w.inactive.fg_stroke = Stroke::new(STROKE, p.text);
     w.inactive.weak_bg_fill = p.header;
     w.inactive.bg_fill = p.header;
+    // A subtle frame, so that text fields and check boxes show on every background.
+    w.inactive.bg_stroke = Stroke::new(STROKE, p.border);
     w.hovered.bg_fill = p.hover;
     w.hovered.weak_bg_fill = p.hover;
     w.hovered.bg_stroke = Stroke::new(STROKE, p.border);
@@ -239,6 +287,8 @@ mod tests {
                 p.text_muted,
                 p.accent,
                 p.spark,
+                p.raised,
+                p.on_accent,
             ];
             for state in State::ALL {
                 let color = crate::semantics::color(state, dark);

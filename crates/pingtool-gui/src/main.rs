@@ -8,6 +8,7 @@
 
 mod app;
 mod detail;
+mod dialog;
 mod dialogs;
 mod eventlog;
 mod filepicker;
@@ -49,6 +50,9 @@ struct Cli {
     /// Select the host with this target when it shows in the table. For screenshots.
     #[arg(long, value_name = "TARGET", hide = true)]
     select: Option<String>,
+    /// Open a dialog at the start: settings, add, edit, or import. For screenshots.
+    #[arg(long, value_name = "DIALOG", hide = true)]
+    open: Option<String>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -87,6 +91,7 @@ fn main() -> anyhow::Result<()> {
             let mut app = app::App::new(cc, startup, cli.quit_after, sort);
             app.screenshot = cli.screenshot.map(|path| (path, false));
             app.select_target = cli.select;
+            app.open_dialog = cli.open;
             Ok(Box::new(app))
         }),
     )

@@ -1,10 +1,11 @@
 //! Dialogs: add hosts, edit hosts, settings, privilege error.
 
-use egui::{DragValue, Id, Modal, RichText, Ui};
+use egui::{DragValue, RichText, Ui};
 use pingtool_core::model::{Density, ResolveMode, ThemeMode};
 use pingtool_core::model::{HostDefaults, INTERVAL_MS, PAYLOAD_LEN_MAX, TIMEOUT_MS, TTL_MIN};
 use pingtool_core::{Family, HostConfigWithoutId, Settings, StartError, hostfile};
 
+use crate::dialog::{self, Dialog, Event, Icon, Part};
 use crate::theme;
 
 /// The dialog "Add hosts": several targets, one for each line, with common settings.
@@ -67,125 +68,120 @@ impl AddDialog {
         if !self.open {
             return None;
         }
-        let mut result = None;
-        let mut close = false;
-        let modal = Modal::new(Id::unique("add_hosts")).show(ui.ctx(), |ui| {
-            ui.set_width(560.0);
-            ui.heading("Add hosts");
-            ui.label(
-                "One target for each line: an address, a hostname, a range, or a CIDR prefix.",
-            );
-            ui.label(
-                "A line can also have the fields of a host list: target,label,interval_ms,...",
-            );
-            egui::ScrollArea::vertical()
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.text)
-                            .hint_text("fw01.cyberdyne.example\n192.0.2.0/28\n198.51.100.7-12")
-                            .desired_rows(8)
-                            .desired_width(f32::INFINITY)
-                            .code_editor(),
-                    );
-                });
-            ui.add_space(6.0);
-            egui::Grid::new("add_hosts_fields")
-                .num_columns(2)
-                .show(ui, |ui| {
-                    ui.label("Label");
-                    ui.text_edit_singleline(&mut self.label);
-                    ui.end_row();
-                    ui.label("Interval");
-                    ui.add(
-                        DragValue::new(&mut self.values.interval_ms)
-                            .range(INTERVAL_MS.0..=INTERVAL_MS.1)
-                            .suffix(" ms"),
-                    );
-                    ui.end_row();
-                    ui.label("Timeout");
-                    ui.add(
-                        DragValue::new(&mut self.values.timeout_ms)
-                            .range(TIMEOUT_MS.0..=TIMEOUT_MS.1)
-                            .suffix(" ms"),
-                    );
-                    ui.end_row();
-                    ui.label("Payload size");
-                    ui.add(
-                        DragValue::new(&mut self.values.payload_len)
-                            .range(0..=PAYLOAD_LEN_MAX)
-                            .suffix(" bytes"),
-                    );
-                    ui.end_row();
-                    ui.label("TTL");
-                    ui.add(DragValue::new(&mut self.values.ttl).range(TTL_MIN..=u8::MAX));
-                    ui.end_row();
-                    ui.label("DF flag (IPv4)");
-                    ui.checkbox(&mut self.values.dont_fragment, "Set");
-                    ui.end_row();
-                    ui.label("Address family");
-                    egui::ComboBox::from_id_salt("add_family")
-                        .selected_text(family_text(self.values.family))
-                        .show_ui(ui, |ui| {
-                            for family in [Family::Any, Family::V4, Family::V6] {
-                                ui.selectable_value(
-                                    &mut self.values.family,
-                                    family,
-                                    family_text(family),
-                                );
-                            }
-                        });
-                    ui.end_row();
-                });
-            ui.add_space(6.0);
-            let parsed = self.parse().clone();
-            ui.label(format!(
-                "{} hosts after expansion, {} duplicate targets skipped, {} lines with an error",
-                parsed.hosts.len(),
-                parsed.duplicates,
-                parsed.errors.len()
-            ));
-            for error in parsed.errors.iter().take(5) {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("Line {}: {}", error.line, error.message),
-                );
-            }
-            if parsed.errors.len() > 5 {
-                ui.label(format!(
-                    "{} more lines with an error.",
-                    parsed.errors.len() - 5
-                ));
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let count = parsed.hosts.len();
-                let text = if count == 1 {
-                    "Add 1 host".to_owned()
-                } else {
-                    format!("Add {count} hosts")
-                };
-                if ui.add_enabled(count > 0, egui::Button::new(text)).clicked() {
-                    result = Some(parsed.hosts.clone());
-                    close = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
+        let parsed = self.parse().clone();
+        let count = parsed.hosts.len();
+        let add_text = if count == 1 {
+            "Add 1 host".to_owned()
+        } else {
+            format!("Add {count} hosts")
+        };
+        let dirty = !self.text.trim().is_empty();
+        let event = Dialog::new("add_hosts", "Add hosts", Icon::Add)
+            .width(theme::WIDTH_ADD_DIALOG)
+            .dirty(dirty, count > 0)
+            .show(ui.ctx(), |ui, part, footer| match part {
+                Part::Body => self.body(ui, &parsed),
+                Part::Footer => {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        footer.primary(ui, &add_text, count > 0);
+                        footer.cancel(ui);
+                    });
                 }
             });
-        });
-        if modal.should_close() {
-            close = true;
-        }
-        if close {
+        let result = (event == Event::Primary && count > 0).then(|| parsed.hosts.clone());
+        if result.is_some() || event.closes() {
             self.open = false;
-            if result.is_some() {
-                self.text.clear();
-                self.label.clear();
-                self.parsed = None;
-            }
+        }
+        if result.is_some() {
+            self.text.clear();
+            self.label.clear();
+            self.parsed = None;
         }
         result
+    }
+
+    /// Draws the targets, the common settings, and the parse result.
+    fn body(&mut self, ui: &mut Ui, parsed: &hostfile::Parsed) {
+        ui.label("One target for each line: an address, a hostname, a range, or a CIDR prefix.");
+        ui.label(
+            RichText::new(
+                "A line can also have the fields of a host list: target,label,interval_ms,...",
+            )
+            .weak(),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut self.text)
+                .hint_text("fw01.cyberdyne.example\n192.0.2.0/28\n198.51.100.7-12")
+                .desired_rows(8)
+                .desired_width(f32::INFINITY)
+                .code_editor(),
+        );
+        dialog::section(ui, "Settings of the new hosts", false);
+        dialog::form(ui, "add_hosts_fields", |ui| {
+            dialog::label(
+                ui,
+                "Label",
+                "A label for all new hosts that have none.",
+                None,
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.label)
+                    .desired_width(theme::WIDTH_NUMBER * 2.0)
+                    .align(egui::Align2::LEFT_CENTER)
+                    .min_size(egui::vec2(0.0, theme::HEIGHT_INPUT)),
+            );
+            ui.end_row();
+            dialog::label(ui, "Interval", HELP_INTERVAL, None);
+            ui.add(
+                DragValue::new(&mut self.values.interval_ms)
+                    .range(INTERVAL_MS.0..=INTERVAL_MS.1)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+            dialog::label(ui, "Timeout", HELP_TIMEOUT, None);
+            ui.add(
+                DragValue::new(&mut self.values.timeout_ms)
+                    .range(TIMEOUT_MS.0..=TIMEOUT_MS.1)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+            dialog::label(ui, "Packet size", HELP_PAYLOAD, None);
+            ui.add(
+                DragValue::new(&mut self.values.payload_len)
+                    .range(0..=PAYLOAD_LEN_MAX)
+                    .suffix(" bytes"),
+            );
+            ui.end_row();
+            dialog::label(ui, "TTL", HELP_TTL, None);
+            ui.add(DragValue::new(&mut self.values.ttl).range(TTL_MIN..=u8::MAX));
+            ui.end_row();
+            dialog::label(ui, "DF flag (IPv4)", HELP_DF, None);
+            ui.checkbox(&mut self.values.dont_fragment, "Set");
+            ui.end_row();
+            dialog::label(ui, "Address family", HELP_FAMILY, None);
+            family_combo(ui, "add_family", &mut self.values.family);
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        ui.label(format!(
+            "{} hosts after expansion, {} duplicate targets skipped, {} lines with an error",
+            parsed.hosts.len(),
+            parsed.duplicates,
+            parsed.errors.len()
+        ));
+        for error in parsed.errors.iter().take(5) {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Line {}: {}", error.line, error.message),
+            );
+        }
+        if parsed.errors.len() > 5 {
+            ui.label(format!(
+                "{} more lines with an error.",
+                parsed.errors.len() - 5
+            ));
+        }
     }
 }
 
@@ -203,6 +199,29 @@ pub fn family_text(family: Family) -> &'static str {
         Family::V6 => "IPv6 only",
     }
 }
+
+/// Draws a choice of the address family.
+fn family_combo(ui: &mut Ui, id: &str, value: &mut Family) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(family_text(*value))
+        .show_ui(ui, |ui| {
+            for option in [Family::Any, Family::V4, Family::V6] {
+                changed |= ui
+                    .selectable_value(value, option, family_text(option))
+                    .changed();
+            }
+        });
+    changed
+}
+
+/// Descriptions of the probe settings, for the hover text of the forms.
+const HELP_INTERVAL: &str = "Time from the start of one probe to the start of the next.";
+const HELP_TIMEOUT: &str = "Time to wait for an echo reply before the probe counts as lost.";
+const HELP_PAYLOAD: &str = "Data bytes in each echo request, without the ICMP and IP headers.";
+const HELP_TTL: &str = "Hop limit of each echo request.";
+const HELP_DF: &str = "Set the Don't Fragment bit on IPv4 echo requests, for a path MTU test.";
+const HELP_FAMILY: &str = "Which address of a hostname to ping.";
 
 /// Returns the text of the privilege dialog for the binary at `exe`.
 ///
@@ -242,36 +261,35 @@ pub enum StartErrorAction {
 /// pingtool cannot do its work without the engine.
 pub fn start_error(ui: &mut Ui, error: &StartError, exe: &str) -> StartErrorAction {
     let mut action = StartErrorAction::None;
-    Modal::new(Id::unique("start_error")).show(ui.ctx(), |ui| {
-        ui.set_max_width(760.0);
-        match error {
-            StartError::NoIcmpPermission { detail } => {
-                let text = privilege_text(exe);
-                ui.heading("No permission for ICMP");
-                ui.add_space(6.0);
-                ui.label(RichText::new(&text).monospace());
-                ui.label(format!("Error of the operating system: {detail}"));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Copy commands").clicked() {
-                        ui.ctx().copy_text(text.clone());
-                    }
-                    if ui.button("Quit pingtool").clicked() {
+    let (title, text) = match error {
+        StartError::NoIcmpPermission { .. } => ("No permission for ICMP", privilege_text(exe)),
+        other => ("The engine did not start", other.to_string()),
+    };
+    let commands = matches!(error, StartError::NoIcmpPermission { .. });
+    Dialog::new("start_error", title, Icon::Warning)
+        .width(theme::WIDTH_MESSAGE + 120.0)
+        .closable(false)
+        .show(ui.ctx(), |ui, part, _| match part {
+            Part::Body => {
+                if let StartError::NoIcmpPermission { detail } = error {
+                    ui.label(RichText::new(&text).monospace());
+                    ui.add_space(6.0);
+                    ui.label(format!("Error of the operating system: {detail}"));
+                } else {
+                    ui.label(&text);
+                }
+            }
+            Part::Footer => {
+                if commands && ui.add(dialog::button("Copy commands")).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(dialog::button("Quit pingtool")).clicked() {
                         action = StartErrorAction::Quit;
                     }
                 });
             }
-            other => {
-                ui.heading("The engine did not start");
-                ui.add_space(6.0);
-                ui.label(other.to_string());
-                ui.add_space(6.0);
-                if ui.button("Quit pingtool").clicked() {
-                    action = StartErrorAction::Quit;
-                }
-            }
-        }
-    });
+        });
     action
 }
 
@@ -508,8 +526,13 @@ fn mixed_row<T>(
 }
 
 fn text_editor(ui: &mut Ui, text: &mut String) -> bool {
-    ui.add(egui::TextEdit::singleline(text).desired_width(160.0))
-        .changed()
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(theme::WIDTH_NUMBER * 1.5)
+            .align(egui::Align2::LEFT_CENTER)
+            .min_size(egui::vec2(0.0, theme::HEIGHT_INPUT)),
+    )
+    .changed()
 }
 
 /// The dialog "Edit hosts": the settings of one or more hosts.
@@ -626,6 +649,18 @@ impl EditDialog {
         }
     }
 
+    /// Reports whether the user changed a field.
+    fn edited(&self) -> bool {
+        let edited = |f: &Option<Mixed<String>>| f.as_ref().is_some_and(|f| f.edited);
+        edited(&self.label)
+            || edited(&self.interval)
+            || edited(&self.timeout)
+            || edited(&self.payload)
+            || edited(&self.ttl)
+            || self.df.as_ref().is_some_and(|f| f.edited)
+            || self.family.as_ref().is_some_and(|f| f.edited)
+    }
+
     /// Shows the dialog if it is open. Returns the hosts and the patch when the user clicks
     /// Apply.
     pub fn show(
@@ -635,94 +670,104 @@ impl EditDialog {
         if !self.open {
             return None;
         }
-        let mut result = None;
-        let mut close = false;
         let count = self.ids.len();
-        let modal = Modal::new(Id::unique("edit_hosts")).show(ui.ctx(), |ui| {
-            ui.set_width(460.0);
-            let hosts = if count == 1 {
-                "1 host".to_owned()
-            } else {
-                format!("{count} hosts")
-            };
-            ui.heading(format!("Edit {hosts}"));
-            ui.label(
-                "A changed field applies to all selected hosts. The other fields stay unchanged.",
-            );
-            ui.add_space(6.0);
-            egui::Grid::new("edit_fields")
-                .num_columns(2)
-                .show(ui, |ui| {
-                    let Self {
-                        label,
-                        interval,
-                        timeout,
-                        payload,
-                        ttl,
-                        df,
-                        family,
-                        ..
-                    } = self;
-                    for (name, field) in [
-                        ("Label", label),
-                        ("Interval (ms)", interval),
-                        ("Timeout (ms)", timeout),
-                        ("Payload size (bytes)", payload),
-                        ("TTL", ttl),
-                    ] {
-                        if let Some(field) = field {
-                            mixed_row(ui, name, field, text_editor);
+        let hosts = if count == 1 {
+            "1 host".to_owned()
+        } else {
+            format!("{count} hosts")
+        };
+        let title = format!("Edit {hosts}");
+        let apply = format!("Apply to {hosts}");
+        let patch = self.patch();
+        let ready = matches!(&patch, Ok(p) if !p.is_empty());
+        let event = Dialog::new("edit_hosts", &title, Icon::Edit)
+            .width(theme::WIDTH_EDIT_DIALOG)
+            .dirty(self.edited(), ready)
+            .show(ui.ctx(), |ui, part, footer| match part {
+                Part::Body => {
+                    ui.label(
+                        "A changed field applies to all selected hosts. The other fields stay unchanged.",
+                    );
+                    ui.add_space(6.0);
+                    self.fields(ui);
+                    if let Err(errors) = &patch {
+                        ui.add_space(6.0);
+                        for error in errors {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
                         }
                     }
-                    if let Some(df) = df {
-                        mixed_row(ui, "DF flag (IPv4)", df, |ui, value| {
-                            ui.checkbox(value, "Set").changed()
-                        });
-                    }
-                    if let Some(family) = family {
-                        mixed_row(ui, "Address family", family, |ui, value| {
-                            let mut changed = false;
-                            egui::ComboBox::from_id_salt("edit_family")
-                                .selected_text(family_text(*value))
-                                .show_ui(ui, |ui| {
-                                    for option in [Family::Any, Family::V4, Family::V6] {
-                                        changed |= ui
-                                            .selectable_value(value, option, family_text(option))
-                                            .changed();
-                                    }
-                                });
-                            changed
-                        });
-                    }
-                });
-            ui.add_space(6.0);
-            let patch = self.patch();
-            if let Err(errors) = &patch {
-                for error in errors {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-            }
-            ui.horizontal(|ui| {
-                let ready = matches!(&patch, Ok(p) if !p.is_empty());
-                if ui
-                    .add_enabled(ready, egui::Button::new(format!("Apply to {hosts}")))
-                    .clicked()
-                    && let Ok(patch) = patch
-                {
-                    result = Some((self.ids.clone(), patch));
-                    close = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
+                Part::Footer => {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        footer.primary(ui, &apply, ready);
+                        footer.cancel(ui);
+                    });
                 }
             });
-        });
-        if modal.should_close() || close {
+        let mut result = None;
+        if event == Event::Primary
+            && ready
+            && let Ok(patch) = patch
+        {
+            result = Some((self.ids.clone(), patch));
+        }
+        if result.is_some() || event.closes() {
             self.open = false;
         }
         result
     }
+
+    /// Draws the fields of the dialog.
+    fn fields(&mut self, ui: &mut Ui) {
+        dialog::form(ui, "edit_fields", |ui| {
+            let Self {
+                label,
+                interval,
+                timeout,
+                payload,
+                ttl,
+                df,
+                family,
+                ..
+            } = self;
+            for (name, field) in [
+                ("Label", label),
+                ("Interval (ms)", interval),
+                ("Timeout (ms)", timeout),
+                ("Packet size (bytes)", payload),
+                ("TTL", ttl),
+            ] {
+                if let Some(field) = field {
+                    mixed_row(ui, name, field, text_editor);
+                }
+            }
+            if let Some(df) = df {
+                mixed_row(ui, "DF flag (IPv4)", df, |ui, value| {
+                    ui.checkbox(value, "Set").changed()
+                });
+            }
+            if let Some(family) = family {
+                mixed_row(ui, "Address family", family, |ui, value| {
+                    family_combo(ui, "edit_family", value)
+                });
+            }
+        });
+    }
 }
+
+/// The theme choices of the settings dialog.
+const THEMES: [(ThemeMode, &str); 3] = [
+    (ThemeMode::System, "System"),
+    (ThemeMode::Light, "Light"),
+    (ThemeMode::Dark, "Dark"),
+];
+
+/// The density choices of the settings dialog.
+const DENSITIES: [(Density, &str); 3] = [
+    (Density::Compact, "Compact"),
+    (Density::Normal, "Normal"),
+    (Density::Comfortable, "Comfortable"),
+];
 
 /// The text fields of the settings dialog, one for each number of docs/spec.md section 3.4.
 #[derive(Debug, Default)]
@@ -851,21 +896,18 @@ impl SettingsDialog {
         if !self.open {
             return None;
         }
-        let mut result = None;
-        let mut close = false;
-        let modal = Modal::new(Id::unique("settings")).show(ui.ctx(), |ui| {
-            ui.set_width(560.0);
-            ui.heading("Settings");
-            egui::ScrollArea::vertical()
-                .max_height(480.0)
-                .show(ui, |ui| {
+        let settings = self.settings();
+        let event = Dialog::new("settings", "Settings", Icon::Settings)
+            .width(theme::WIDTH_SETTINGS)
+            .show(ui.ctx(), |ui, part, footer| match part {
+                Part::Body => {
                     egui::Grid::new("settings_fields")
                         .num_columns(2)
                         .striped(true)
                         .show(ui, |ui| {
                             for (key, label, text) in &mut self.numbers {
                                 ui.label(*label).on_hover_text(*key);
-                                ui.add(egui::TextEdit::singleline(text).desired_width(120.0));
+                                dialog::number(ui, text, "", false);
                                 ui.end_row();
                             }
                             let base = &mut self.base;
@@ -886,14 +928,14 @@ impl SettingsDialog {
                                 });
                             ui.end_row();
                             ui.label("Name lookup");
-                            ui.horizontal(|ui| {
-                                ui.radio_value(&mut base.resolve.mode, ResolveMode::Once, "Once");
-                                ui.radio_value(
-                                    &mut base.resolve.mode,
-                                    ResolveMode::Continuous,
-                                    "Continuous",
-                                );
-                            });
+                            dialog::segmented(
+                                ui,
+                                &mut base.resolve.mode,
+                                &[
+                                    (ResolveMode::Once, "Once"),
+                                    (ResolveMode::Continuous, "Continuous"),
+                                ],
+                            );
                             ui.end_row();
                             ui.label("Reverse names");
                             ui.checkbox(
@@ -908,56 +950,35 @@ impl SettingsDialog {
                             );
                             ui.end_row();
                             ui.label("Theme");
-                            ui.horizontal(|ui| {
-                                for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
-                                    ui.radio_value(
-                                        &mut base.ui.theme,
-                                        mode,
-                                        theme::theme_text(mode),
-                                    );
-                                }
-                            });
+                            dialog::segmented(ui, &mut base.ui.theme, &THEMES);
                             ui.end_row();
                             ui.label("Row density");
-                            ui.horizontal(|ui| {
-                                for density in
-                                    [Density::Compact, Density::Normal, Density::Comfortable]
-                                {
-                                    ui.radio_value(
-                                        &mut base.ui.density,
-                                        density,
-                                        theme::density_text(density),
-                                    );
-                                }
-                            });
+                            dialog::segmented(ui, &mut base.ui.density, &DENSITIES);
                             ui.end_row();
                             ui.label("Events file");
                             ui.checkbox(&mut base.log.csv, "Write events-YYYY-MM-DD.csv");
                             ui.end_row();
                         });
-                });
-            ui.add_space(6.0);
-            let settings = self.settings();
-            if let Err(errors) = &settings {
-                for error in errors {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    if let Err(errors) = &settings {
+                        ui.add_space(6.0);
+                        for error in errors {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    }
                 }
-            }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(settings.is_ok(), egui::Button::new("Apply and save"))
-                    .clicked()
-                    && let Ok(settings) = settings
-                {
-                    result = Some(settings);
-                    close = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
+                Part::Footer => {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        footer.primary(ui, "Apply and save", settings.is_ok());
+                        footer.cancel(ui);
+                    });
                 }
             });
-        });
-        if modal.should_close() || close {
+        let result = if event == Event::Primary {
+            settings.ok()
+        } else {
+            None
+        };
+        if result.is_some() || event.closes() {
             self.open = false;
         }
         result

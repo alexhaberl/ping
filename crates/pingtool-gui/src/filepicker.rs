@@ -9,9 +9,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use egui::{Id, Key, Modal, RichText, Sense, Ui, Vec2};
+use egui::{Key, RichText, Sense, Ui, Vec2};
 use pingtool_core::format;
 
+use crate::dialog::{self, Dialog, Footer, Icon, Part};
 use crate::theme;
 
 /// What the picker is for.
@@ -305,20 +306,27 @@ impl FilePicker {
             return None;
         }
         let mut outcome = None;
-        let modal = Modal::new(Id::unique("file_picker")).show(ui.ctx(), |ui| {
-            ui.set_width(theme::WIDTH_PICKER);
-            ui.heading(self.title.as_str());
-            outcome = self.path_bar(ui);
-            ui.add_space(theme::GAP_ROWS);
-            if let Some(result) = self.listing(ui) {
-                outcome = Some(result);
-            }
-            ui.add_space(theme::GAP_ROWS);
-            if let Some(result) = self.bottom(ui) {
-                outcome = Some(result);
-            }
-        });
-        if outcome.is_none() && modal.should_close() {
+        let title = self.title.clone();
+        let event = Dialog::new("file_picker", &title, Icon::Folder)
+            .width(theme::WIDTH_PICKER)
+            .show(ui.ctx(), |ui, part, footer| {
+                let result = match part {
+                    Part::Body => {
+                        let mut result = self.path_bar(ui);
+                        ui.add_space(theme::GAP_ROWS);
+                        if let Some(listed) = self.listing(ui) {
+                            result = Some(listed);
+                        }
+                        ui.add_space(theme::GAP_ROWS);
+                        self.file_name(ui).or(result)
+                    }
+                    Part::Footer => self.bottom(ui, footer),
+                };
+                if result.is_some() {
+                    outcome = result;
+                }
+            });
+        if outcome.is_none() && event.closes() {
             outcome = Some(Outcome::Cancel);
         }
         if outcome.is_some() {
@@ -446,8 +454,8 @@ impl FilePicker {
         outcome
     }
 
-    /// The file name of a save, the filter, and the buttons.
-    fn bottom(&mut self, ui: &mut Ui) -> Option<Outcome> {
+    /// The file name of a save, and the question to replace a file.
+    fn file_name(&mut self, ui: &mut Ui) -> Option<Outcome> {
         let mut outcome = None;
         if self.mode == Mode::Save {
             ui.horizontal(|ui| {
@@ -472,7 +480,13 @@ impl FilePicker {
                 ),
             );
         }
-        ui.horizontal(|ui| {
+        outcome
+    }
+
+    /// The filter and the buttons of the footer.
+    fn bottom(&mut self, ui: &mut Ui, footer: &mut Footer) -> Option<Outcome> {
+        let mut outcome = None;
+        {
             let mut changed = false;
             let host_lists = format!("Host lists (*.{})", self.extensions.join(", *."));
             egui::ComboBox::from_id_salt("picker_filter")
@@ -507,20 +521,15 @@ impl FilePicker {
                     self.action.as_str()
                 };
                 let target = self.target();
-                if ui
-                    .add_enabled(target.is_some(), egui::Button::new(label))
-                    .clicked()
-                {
+                if footer.primary(ui, label, target.is_some()) {
                     outcome = match self.mode {
                         Mode::Open => target.map(Outcome::Picked),
                         Mode::Save => self.confirm_save(),
                     };
                 }
-                if ui.button("Cancel").clicked() {
-                    outcome = Some(Outcome::Cancel);
-                }
+                footer.cancel(ui);
             });
-        });
+        }
         outcome
     }
 }
@@ -551,23 +560,12 @@ fn entry_row(
         Vec2::splat(height * 0.55),
     );
     let stroke = egui::Stroke::new(1.2, palette.text_muted);
-    if entry.is_dir {
-        // A folder: a box with a tab.
-        let body = icon.with_min_y(icon.top() + icon.height() * 0.25);
-        ui.painter()
-            .rect_stroke(body, 1.0, stroke, egui::StrokeKind::Inside);
-        let tab = egui::Rect::from_min_max(
-            icon.left_top(),
-            egui::pos2(icon.left() + icon.width() * 0.45, body.top()),
-        );
-        ui.painter()
-            .rect_stroke(tab, 1.0, stroke, egui::StrokeKind::Inside);
+    let kind = if entry.is_dir {
+        Icon::Folder
     } else {
-        // A page.
-        let page = icon.shrink2(Vec2::new(icon.width() * 0.15, 0.0));
-        ui.painter()
-            .rect_stroke(page, 1.0, stroke, egui::StrokeKind::Inside);
-    }
+        Icon::File
+    };
+    dialog::paint_icon(ui.painter(), icon, kind, stroke);
     let body = egui::TextStyle::Body.resolve(ui.style());
     let mono = egui::TextStyle::Monospace.resolve(ui.style());
     let right = rect.right() - 6.0;
