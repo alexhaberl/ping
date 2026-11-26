@@ -39,6 +39,22 @@ pub fn icon() -> egui::IconData {
     }
 }
 
+/// A file that the user selected in a file dialog.
+enum Picked {
+    /// Import the hosts of this file.
+    Import(PathBuf),
+    /// Write these hosts to this file.
+    Export(PathBuf, Vec<HostConfigWithoutId>),
+    /// The user closed the dialog without a file.
+    Cancel,
+}
+
+/// The result of the last import, for the import dialog.
+struct ImportReport {
+    path: PathBuf,
+    parsed: pingtool_core::hostfile::Parsed,
+}
+
 /// The smallest and the largest zoom factor. The limits of `ui.zoom` in `Settings::validate`.
 const ZOOM: (f32, f32) = (0.5, 3.0);
 
@@ -171,6 +187,14 @@ pub struct App {
     settings_broken: bool,
     /// The zoom factor that the app gave to egui last.
     applied_zoom: f32,
+    /// The file dialog thread sends the selected file through this channel.
+    picked: (
+        std::sync::mpsc::Sender<Picked>,
+        std::sync::mpsc::Receiver<Picked>,
+    ),
+    /// A file dialog is open.
+    picking: bool,
+    import_report: Option<ImportReport>,
 }
 
 impl App {
@@ -254,6 +278,9 @@ impl App {
             settings_file: None,
             settings_broken: false,
             applied_zoom: zoom,
+            picked: std::sync::mpsc::channel(),
+            picking: false,
+            import_report: None,
         }
     }
 
@@ -355,6 +382,15 @@ impl App {
         if let Some(settings) = self.settings_dialog.show(ui) {
             self.apply_settings(settings);
         }
+        while let Ok(picked) = self.picked.1.try_recv() {
+            self.picking = false;
+            match picked {
+                Picked::Import(path) => self.import(&path),
+                Picked::Export(path, hosts) => self.export(&path, &hosts),
+                Picked::Cancel => {}
+            }
+        }
+        self.import_report_window(ui);
 
         if let Some(error) = &self.start_error
             && dialogs::start_error(ui, error, &self.exe) == StartErrorAction::Quit
@@ -379,6 +415,41 @@ impl App {
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    if ui
+                        .add_enabled(!self.picking, egui::Button::new("Import hosts..."))
+                        .clicked()
+                    {
+                        self.pick_import(ui.ctx());
+                    }
+                    let all = self.snapshot.rows.len();
+                    let selected = self.table.selection.ids.len();
+                    let export_all = format!("Export all {all} hosts...");
+                    if ui
+                        .add_enabled(!self.picking && all > 0, egui::Button::new(export_all))
+                        .clicked()
+                    {
+                        let hosts = self.snapshot.rows.iter().map(config_of).collect();
+                        self.pick_export(ui.ctx(), hosts);
+                    }
+                    let export_selected = format!("Export {selected} selected hosts...");
+                    if ui
+                        .add_enabled(
+                            !self.picking && selected > 0,
+                            egui::Button::new(export_selected),
+                        )
+                        .clicked()
+                    {
+                        let ids: HashSet<HostId> = self.table.selection.ids.clone();
+                        let hosts = self
+                            .snapshot
+                            .rows
+                            .iter()
+                            .filter(|r| ids.contains(&r.id))
+                            .map(config_of)
+                            .collect();
+                        self.pick_export(ui.ctx(), hosts);
+                    }
+                    ui.separator();
                     if ui.button("Settings...").clicked() {
                         self.settings_dialog.open(&self.settings);
                     }
@@ -564,6 +635,114 @@ impl App {
     fn undo_remove(&mut self) {
         if let Some(undo) = self.undo.take() {
             self.send(Command::Add(undo.hosts));
+        }
+    }
+
+    /// Opens a file dialog for an import on its own thread, so that the window keeps its
+    /// updates.
+    fn pick_import(&mut self, ctx: &egui::Context) {
+        self.picking = true;
+        let sender = self.picked.0.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let file = rfd::FileDialog::new()
+                .set_title("Import hosts")
+                .add_filter("Host list", &["csv", "txt"])
+                .pick_file();
+            let _ = sender.send(file.map_or(Picked::Cancel, Picked::Import));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Opens a file dialog for an export of `hosts` on its own thread.
+    fn pick_export(&mut self, ctx: &egui::Context, hosts: Vec<HostConfigWithoutId>) {
+        self.picking = true;
+        let sender = self.picked.0.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let file = rfd::FileDialog::new()
+                .set_title("Export hosts")
+                .add_filter("Host list", &["csv"])
+                .set_file_name("hosts.csv")
+                .save_file();
+            let _ = sender.send(match file {
+                Some(path) => Picked::Export(path, hosts),
+                None => Picked::Cancel,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Adds the hosts of the file at `path`. Hosts that exist with the same settings are
+    /// skipped. The import dialog shows the result.
+    fn import(&mut self, path: &std::path::Path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) => {
+                self.notices
+                    .push(format!("The import of {} failed: {err}", path.display()));
+                return;
+            }
+        };
+        let existing: Vec<HostConfigWithoutId> = self.snapshot.rows.iter().map(config_of).collect();
+        let parsed =
+            pingtool_core::hostfile::parse_for_import(&text, &self.settings.defaults, &existing);
+        if !parsed.hosts.is_empty() {
+            self.send(Command::Add(parsed.hosts.clone()));
+        }
+        self.import_report = Some(ImportReport {
+            path: path.to_path_buf(),
+            parsed,
+        });
+    }
+
+    /// Writes `hosts` to the file at `path`.
+    fn export(&mut self, path: &std::path::Path, hosts: &[HostConfigWithoutId]) {
+        match pingtool_core::config::save_hosts(path, hosts) {
+            Ok(()) => self.notices.push(format!(
+                "Exported {} hosts to {}.",
+                hosts.len(),
+                path.display()
+            )),
+            Err(err) => self.notices.push(format!("The export failed. {err}")),
+        }
+    }
+
+    /// Shows the result of the last import until the user closes it.
+    fn import_report_window(&mut self, ui: &mut Ui) {
+        let Some(report) = &self.import_report else {
+            return;
+        };
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("import_report")).show(ui.ctx(), |ui| {
+            ui.set_max_width(620.0);
+            ui.heading("Import");
+            ui.label(report.path.display().to_string());
+            let parsed = &report.parsed;
+            ui.label(format!(
+                "{} hosts added, {} duplicate targets skipped, {} lines with an error",
+                parsed.hosts.len(),
+                parsed.duplicates,
+                parsed.errors.len()
+            ));
+            if !parsed.errors.is_empty() {
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for error in &parsed.errors {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                format!("Line {}: {}", error.line, error.message),
+                            );
+                        }
+                    });
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        if close || modal.should_close() {
+            self.import_report = None;
         }
     }
 
@@ -1278,6 +1457,60 @@ mod tests {
         output.textures_delta.clear();
         assert_eq!(ctx.zoom_factor(), 3.0);
         assert_eq!(app.settings.ui.zoom, 3.0);
+    }
+
+    #[test]
+    fn export_remove_all_and_import_give_the_same_host_list() {
+        let dir = std::env::temp_dir().join(format!("pingtool-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("export.csv");
+        let mut app = app_with_engine();
+        let mut hosts: Vec<HostConfigWithoutId> = pingtool_core::hostfile::parse(
+            "fw01.cyberdyne.example,\"core, rack 4\",500,800,64,3,1,v4\n192.0.2.0/30\n2001:db8::1,,,,1400,,,v6,1\n",
+            &app.settings.defaults,
+        )
+        .hosts;
+        hosts[1].paused = true;
+        app.send(Command::Add(hosts.clone()));
+        wait_for(&mut app, |s| s.rows.len() == 4);
+        let before: Vec<HostConfigWithoutId> = app.snapshot.rows.iter().map(config_of).collect();
+        assert_eq!(before, hosts);
+
+        app.export(&path, &before);
+        let ids: Vec<HostId> = app.snapshot.rows.iter().map(|r| r.id).collect();
+        app.remove(&ids);
+        wait_for(&mut app, |s| s.rows.is_empty());
+        app.import(&path);
+        let report = app.import_report.as_ref().unwrap();
+        assert_eq!(report.parsed.hosts.len(), 4);
+        assert!(report.parsed.errors.is_empty());
+        wait_for(&mut app, |s| s.rows.len() == 4);
+        let after: Vec<HostConfigWithoutId> = app.snapshot.rows.iter().map(config_of).collect();
+        assert_eq!(after, before);
+
+        // A second import skips all hosts as duplicates.
+        app.import(&path);
+        assert_eq!(app.import_report.as_ref().unwrap().parsed.duplicates, 4);
+        assert!(app.import_report.as_ref().unwrap().parsed.hosts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_reports_the_lines_with_an_error() {
+        let dir = std::env::temp_dir().join(format!("pingtool-import-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("bad.csv");
+        std::fs::write(&path, "192.0.2.1\n192.0.2.300\n192.0.2.2,,x\n").unwrap();
+        let mut app = app_with_engine();
+        app.import(&path);
+        let parsed = &app.import_report.as_ref().unwrap().parsed;
+        assert_eq!(parsed.hosts.len(), 1);
+        let lines: Vec<u64> = parsed.errors.iter().map(|e| e.line).collect();
+        assert_eq!(lines, [2, 3]);
+        wait_for(&mut app, |s| s.rows.len() == 1);
+        app.import(&dir.join("missing.csv"));
+        assert!(app.notices.last().unwrap().starts_with("The import of"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

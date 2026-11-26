@@ -143,6 +143,23 @@ pub fn parse(text: &str, defaults: &HostDefaults) -> Parsed {
     parsed
 }
 
+/// Parses a host list for an import into a list that has the hosts `existing` already.
+///
+/// A host that is in `existing` with the same settings counts as a duplicate and is not in
+/// the result.
+pub fn parse_for_import(
+    text: &str,
+    defaults: &HostDefaults,
+    existing: &[HostConfigWithoutId],
+) -> Parsed {
+    let mut parsed = parse(text, defaults);
+    let present: HashSet<&HostConfigWithoutId> = existing.iter().collect();
+    let before = parsed.hosts.len();
+    parsed.hosts.retain(|host| !present.contains(host));
+    parsed.duplicates += before - parsed.hosts.len();
+    parsed
+}
+
 fn parse_record(
     record: &csv::StringRecord,
     defaults: &HostDefaults,
@@ -407,6 +424,23 @@ fw01.cyberdyne.example,core firewall
             parsed.errors[1].message,
             "paused was \"maybe\". It must be 0 or 1."
         );
+    }
+
+    #[test]
+    fn import_skips_the_hosts_that_exist_with_the_same_settings() {
+        let defaults = HostDefaults::default();
+        let existing = parse("192.0.2.1\n192.0.2.2,,500\n", &defaults).hosts;
+        let parsed = parse_for_import(
+            "192.0.2.1\n192.0.2.2\n192.0.2.3\n192.0.2.3\nbad host\n",
+            &defaults,
+            &existing,
+        );
+        let targets: Vec<_> = parsed.hosts.iter().map(|h| h.target.as_str()).collect();
+        // 192.0.2.2 exists with 500 ms. With 1000 ms it is a different host.
+        assert_eq!(targets, ["192.0.2.2", "192.0.2.3"]);
+        assert_eq!(parsed.duplicates, 2);
+        assert_eq!(parsed.errors.len(), 1);
+        assert_eq!(parsed.errors[0].line, 5);
     }
 
     #[test]
