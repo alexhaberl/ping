@@ -60,7 +60,10 @@ strip = true
 [workspace.lints.cargo]
 unused_workspace_dependencies = "allow"
 
-# Debug builds of the dependencies have no debug information. This makes the
-# target directory much smaller.
+# No incremental compilation, and no debug information for the dependencies.
+# The two settings keep the target directory below 1 GB.
+[profile.dev]
+incremental = false
+
 [profile.dev.package."*"]
 debug = false

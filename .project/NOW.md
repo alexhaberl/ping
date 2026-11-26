@@ -4,7 +4,6 @@ Focus:
 - F002 CI with fmt, clippy, tests, Linux cross builds and ldd check
 
 Next:
-- F011 State registry with shapes and colors
 - F012 App shell with layout, status bar, stale banner and privilege dialog
 - F013 Host table with virtual rows, sort, filter, selection and sparkline
 - F014 Summary bar with state counts and state filter

@@ -18,6 +18,7 @@ glow = ["eframe/glow"]
 wgpu = ["eframe/wgpu"]
 
 [dependencies]
+pingtool-core.workspace = true
 anyhow.workspace = true
 eframe.workspace = true
 egui.workspace = true

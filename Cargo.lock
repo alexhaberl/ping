@@ -2033,6 +2033,7 @@ dependencies = [
  "anyhow",
  "eframe",
  "egui",
+ "pingtool-core",
  "tracing-subscriber",
 ]
 

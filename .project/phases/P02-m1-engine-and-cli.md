@@ -1,7 +1,7 @@
 ---
 id: P02
 title: M1 Engine and CLI
-status: planned
+status: done
 ---
 
 ## Goal

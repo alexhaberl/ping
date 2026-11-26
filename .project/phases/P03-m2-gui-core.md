@@ -1,7 +1,7 @@
 ---
 id: P03
 title: M2 GUI core
-status: planned
+status: in_progress
 ---
 
 ## Goal
