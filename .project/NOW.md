@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F017 Detail panel with RTT plot
+- F018 Events: engine events, CSV writer, event panel
 
 Next:
-- F018 Events: engine events, CSV writer, event panel
 - F019 Edit hosts dialog and settings dialog
 - F020 Column choice and zoom
 - F021 Import and export of host lists

@@ -280,8 +280,15 @@ impl App {
                 .resizable(true)
                 .default_size(280.0)
                 .show(ui, |ui| {
-                    ui.heading("Detail");
-                    ui.label("No host selected.");
+                    let selected = self.table.selection.first(&self.table.view.ids);
+                    crate::detail::show(
+                        ui,
+                        &self.snapshot,
+                        selected,
+                        self.table.selection.ids.len(),
+                        &self.settings.state,
+                        stale,
+                    );
                 });
         }
         egui::CentralPanel::default().show(ui, |ui| {
