@@ -1,10 +1,9 @@
 # Now
 
 Focus:
-- F022 ICMP errors from the error queue and raw sockets
+- F023 Socket groups for TTL and DF
 
 Next:
-- F023 Socket groups for TTL and DF
 - F024 IPv6 complete
 - F025 Continuous resolve with address-change events
 - F026 Network namespace tests for loss, delay, unreachable and permission

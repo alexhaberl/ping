@@ -84,7 +84,7 @@ pub enum BackendEvent {
         /// The host that sent the error.
         from: Option<IpAddr>,
         /// Error text, for example "Destination Host Unreachable".
-        text: &'static str,
+        text: Arc<str>,
     },
 }
 

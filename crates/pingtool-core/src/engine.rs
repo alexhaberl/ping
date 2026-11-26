@@ -673,7 +673,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 }
                 let reason: Arc<str> = match from {
                     Some(from) => format!("{text} from {from}").into(),
-                    None => text.into(),
+                    None => text,
                 };
                 self.complete(id, Outcome::Lost(reason), now, wall_ms);
             }

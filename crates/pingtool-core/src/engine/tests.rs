@@ -690,7 +690,7 @@ fn icmp_error_is_a_lost_probe_with_the_reason() {
         dst: request.addr,
         seq: request.seq,
         from: Some("192.0.2.254".parse().unwrap()),
-        text: "Destination Host Unreachable",
+        text: "Destination Host Unreachable".into(),
     });
     rig.step();
     let row = rig.row(0);

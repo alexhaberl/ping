@@ -1,7 +1,7 @@
 ---
 id: P04
 title: M3 GUI detail, events, dialogs
-status: planned
+status: done
 ---
 
 ## Goal

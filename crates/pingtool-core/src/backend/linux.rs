@@ -123,6 +123,14 @@ fn open_socket(proto: Proto, mode: SocketMode) -> io::Result<Socket> {
         Proto::V4 => set_int(&socket, libc::IPPROTO_IP, libc::IP_RECVTTL, 1)?,
         Proto::V6 => set_int(&socket, libc::IPPROTO_IPV6, libc::IPV6_RECVHOPLIMIT, 1)?,
     }
+    // A datagram socket gets ICMP errors only on the error queue. A raw socket gets them as
+    // ICMP messages, so the error queue would give each error twice.
+    if mode == SocketMode::Datagram {
+        match proto {
+            Proto::V4 => set_int(&socket, libc::IPPROTO_IP, libc::IP_RECVERR, 1)?,
+            Proto::V6 => set_int(&socket, libc::IPPROTO_IPV6, libc::IPV6_RECVERR, 1)?,
+        }
+    }
     Ok(socket)
 }
 
@@ -322,9 +330,161 @@ fn to_event(sock: &Sock, ident: u16, data: &[u8], received: &Received) -> Option
                 timing: Timing::ReceivedAt(received.at_ns.unwrap_or_else(realtime_ns)),
             })
         }
-        // ICMP errors: feature F022.
-        Message::Error(_) | Message::Other => None,
+        Message::Error(error) => {
+            // A raw socket receives the errors for the echo requests of all processes.
+            if raw && error.ident != ident {
+                return None;
+            }
+            Some(BackendEvent::Error {
+                dst: error.dst,
+                seq: error.seq,
+                from: src,
+                text: packet::error_text(sock.proto, error.kind, error.code).into(),
+            })
+        }
+        Message::Other => None,
     }
+}
+
+/// One control message: level, type, and data.
+type ControlMessage = (libc::c_int, libc::c_int, Vec<u8>);
+
+/// One message of the error queue: the destination, the data length, and the control
+/// messages.
+type ErrorMessage = (Option<IpAddr>, usize, Vec<ControlMessage>);
+
+/// Reads all messages of the error queue of one socket.
+fn drain_errors(sock: &Sock, buf: &mut [u8], events: &mut Vec<BackendEvent>) {
+    // An endless queue is not possible, but a limit makes the loop safe.
+    for _ in 0..1024 {
+        match recv_error(sock, buf) {
+            Ok(Some((name, len, controls))) => {
+                if let Some(event) = parse_error_queue(sock.proto, name, &buf[..len], &controls) {
+                    events.push(event);
+                }
+            }
+            Ok(None) => return,
+            Err(err) => {
+                tracing::debug!(error = %err, "recvmsg on the error queue failed");
+                return;
+            }
+        }
+    }
+}
+
+/// Receives one message of the error queue. Returns `None` if the queue is empty.
+///
+/// The data is the echo request that caused the error. The name is its destination.
+fn recv_error(sock: &Sock, buf: &mut [u8]) -> io::Result<Option<ErrorMessage>> {
+    // SAFETY: All-zero bytes are a valid sockaddr_storage and a valid msghdr.
+    let mut name: libc::sockaddr_storage = unsafe { mem::zeroed() };
+    let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+    let mut control = ControlBuf([0; 256]);
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    msg.msg_name = ptr::from_mut(&mut name).cast();
+    msg.msg_namelen = mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.0.as_mut_ptr().cast();
+    msg.msg_controllen = control.0.len() as _;
+    // SAFETY: As in `recv`. MSG_ERRQUEUE reads the error queue and never waits.
+    let n = unsafe {
+        libc::recvmsg(
+            sock.socket.as_raw_fd(),
+            &mut msg,
+            libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT,
+        )
+    };
+    if n < 0 {
+        let err = io::Error::last_os_error();
+        return match err.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(err),
+        };
+    }
+    let mut controls = Vec::new();
+    // SAFETY: The CMSG macros stay in `msg_controllen` bytes of the buffer that the kernel
+    // filled. The data length comes from the header of each control message.
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            let header = libc::CMSG_LEN(0) as usize;
+            let len = ((*cmsg).cmsg_len as usize).saturating_sub(header);
+            let data = std::slice::from_raw_parts(libc::CMSG_DATA(cmsg), len);
+            controls.push(((*cmsg).cmsg_level, (*cmsg).cmsg_type, data.to_vec()));
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    Ok(Some((source(&name), n as usize, controls)))
+}
+
+/// Returns the address of a socket address in `bytes`, or `None`.
+fn address_in(bytes: &[u8]) -> Option<IpAddr> {
+    let family = u16::from_ne_bytes(bytes.get(..2)?.try_into().ok()?);
+    match libc::c_int::from(family) {
+        libc::AF_INET => {
+            let raw: [u8; 4] = bytes.get(4..8)?.try_into().ok()?;
+            Some(Ipv4Addr::from(raw).into())
+        }
+        libc::AF_INET6 => {
+            let raw: [u8; 16] = bytes.get(8..24)?.try_into().ok()?;
+            Some(Ipv6Addr::from(raw).into())
+        }
+        _ => None,
+    }
+}
+
+/// Parses one message of the error queue.
+///
+/// `dst` is the destination of the echo request, `data` is the echo request, and `controls`
+/// has the control message with the `sock_extended_err`. The host that sent the ICMP error
+/// follows the struct.
+pub(crate) fn parse_error_queue(
+    proto: Proto,
+    dst: Option<IpAddr>,
+    data: &[u8],
+    controls: &[ControlMessage],
+) -> Option<BackendEvent> {
+    let (level, kind) = match proto {
+        Proto::V4 => (libc::IPPROTO_IP, libc::IP_RECVERR),
+        Proto::V6 => (libc::IPPROTO_IPV6, libc::IPV6_RECVERR),
+    };
+    let (_, _, bytes) = controls
+        .iter()
+        .find(|(l, t, _)| *l == level && *t == kind)?;
+    let size = mem::size_of::<libc::sock_extended_err>();
+    if bytes.len() < size {
+        return None;
+    }
+    // SAFETY: `bytes` has at least the size of the struct. The read is unaligned.
+    let ee: libc::sock_extended_err = unsafe { ptr::read_unaligned(bytes.as_ptr().cast()) };
+    // The echo request starts with the ICMP header: type, code, checksum, identifier, seq.
+    let seq = u16::from_be_bytes(data.get(6..8)?.try_into().ok()?);
+    let from = address_in(&bytes[size..]);
+    let text: Arc<str> = match ee.ee_origin {
+        libc::SO_EE_ORIGIN_ICMP | libc::SO_EE_ORIGIN_ICMP6 => {
+            packet::error_text(proto, ee.ee_type, ee.ee_code).into()
+        }
+        libc::SO_EE_ORIGIN_LOCAL if ee.ee_errno == libc::EMSGSIZE as u32 => {
+            format!("Frag needed and DF set (local MTU {})", ee.ee_info).into()
+        }
+        libc::SO_EE_ORIGIN_LOCAL => io::Error::from_raw_os_error(ee.ee_errno as i32)
+            .to_string()
+            .into(),
+        _ => return None,
+    };
+    Some(BackendEvent::Error {
+        dst: dst?,
+        seq,
+        // A local error has no sender.
+        from: (ee.ee_origin != libc::SO_EE_ORIGIN_LOCAL)
+            .then_some(from)
+            .flatten(),
+        text,
+    })
 }
 
 impl Backend for LinuxBackend {
@@ -356,6 +516,7 @@ impl Backend for LinuxBackend {
                 Self::drain(sock, self.ident, &mut self.recv_buf, events);
             }
             if fd.revents & libc::POLLERR != 0 {
+                drain_errors(sock, &mut self.recv_buf, events);
                 // Read the pending error, or ppoll reports it again without an end.
                 if let Ok(Some(err)) = sock.socket.take_error() {
                     tracing::debug!(error = %err, "Pending socket error");
@@ -631,6 +792,242 @@ mod tests {
             assert_eq!(payload_len, usize::from(len));
             assert_eq!(token.is_some(), len >= 28);
         }
+    }
+
+    /// Returns the bytes of a `sock_extended_err` and the socket address of the sender.
+    fn extended_err(
+        origin: u8,
+        kind: u8,
+        code: u8,
+        errno: i32,
+        info: u32,
+        from: Option<SocketAddr>,
+    ) -> Vec<u8> {
+        let ee = libc::sock_extended_err {
+            ee_errno: errno as u32,
+            ee_origin: origin,
+            ee_type: kind,
+            ee_code: code,
+            ee_pad: 0,
+            ee_info: info,
+            ee_data: 0,
+        };
+        // SAFETY: The struct has no padding bytes that are not set, and it lives for the read.
+        let mut bytes = unsafe {
+            std::slice::from_raw_parts(
+                ptr::from_ref(&ee).cast::<u8>(),
+                mem::size_of::<libc::sock_extended_err>(),
+            )
+        }
+        .to_vec();
+        if let Some(from) = from {
+            let addr = SockAddr::from(from);
+            // SAFETY: as_ptr points to `len` valid bytes of the socket address.
+            bytes.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(addr.as_ptr().cast::<u8>(), addr.len() as usize)
+            });
+        }
+        bytes
+    }
+
+    fn echo_request(proto: Proto, seq: u16) -> Vec<u8> {
+        let token = Token {
+            nonce: 1,
+            host: HostId(1),
+            epoch: 0,
+            sent_ns: 0,
+        };
+        let mut buf = Vec::new();
+        packet::build_echo_request(&mut buf, proto, 0x9999, seq, &token, 32);
+        buf
+    }
+
+    #[test]
+    fn error_queue_icmp_host_unreachable() {
+        let from: SocketAddr = "192.0.2.254:0".parse().unwrap();
+        let controls = vec![
+            (libc::SOL_SOCKET, libc::SCM_TIMESTAMPNS, vec![0; 16]),
+            (
+                libc::IPPROTO_IP,
+                libc::IP_RECVERR,
+                extended_err(
+                    libc::SO_EE_ORIGIN_ICMP,
+                    3,
+                    1,
+                    libc::EHOSTUNREACH,
+                    0,
+                    Some(from),
+                ),
+            ),
+        ];
+        let dst = "198.51.100.7".parse().ok();
+        let event = parse_error_queue(Proto::V4, dst, &echo_request(Proto::V4, 4242), &controls);
+        assert_eq!(
+            event,
+            Some(BackendEvent::Error {
+                dst: "198.51.100.7".parse().unwrap(),
+                seq: 4242,
+                from: Some("192.0.2.254".parse().unwrap()),
+                text: "Destination Host Unreachable".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn error_queue_time_exceeded_and_ipv6() {
+        let from: SocketAddr = "192.0.2.1:0".parse().unwrap();
+        let controls = vec![(
+            libc::IPPROTO_IP,
+            libc::IP_RECVERR,
+            extended_err(
+                libc::SO_EE_ORIGIN_ICMP,
+                11,
+                0,
+                libc::EHOSTUNREACH,
+                0,
+                Some(from),
+            ),
+        )];
+        let Some(BackendEvent::Error { text, from, .. }) = parse_error_queue(
+            Proto::V4,
+            "198.51.100.1".parse().ok(),
+            &echo_request(Proto::V4, 1),
+            &controls,
+        ) else {
+            panic!()
+        };
+        assert_eq!(&*text, "Time to live exceeded");
+        assert_eq!(from, Some("192.0.2.1".parse().unwrap()));
+
+        let from6: SocketAddr = "[2001:db8::fe]:0".parse().unwrap();
+        let controls = vec![(
+            libc::IPPROTO_IPV6,
+            libc::IPV6_RECVERR,
+            extended_err(
+                libc::SO_EE_ORIGIN_ICMP6,
+                1,
+                3,
+                libc::EHOSTUNREACH,
+                0,
+                Some(from6),
+            ),
+        )];
+        let event = parse_error_queue(
+            Proto::V6,
+            "2001:db8::7".parse().ok(),
+            &echo_request(Proto::V6, 9),
+            &controls,
+        );
+        assert_eq!(
+            event,
+            Some(BackendEvent::Error {
+                dst: "2001:db8::7".parse().unwrap(),
+                seq: 9,
+                from: Some("2001:db8::fe".parse().unwrap()),
+                text: "Destination Host Unreachable".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn error_queue_local_message_too_long() {
+        let controls = vec![(
+            libc::IPPROTO_IP,
+            libc::IP_RECVERR,
+            extended_err(libc::SO_EE_ORIGIN_LOCAL, 0, 0, libc::EMSGSIZE, 1500, None),
+        )];
+        let Some(BackendEvent::Error {
+            text, from, seq, ..
+        }) = parse_error_queue(
+            Proto::V4,
+            "192.0.2.1".parse().ok(),
+            &echo_request(Proto::V4, 77),
+            &controls,
+        )
+        else {
+            panic!()
+        };
+        assert_eq!(&*text, "Frag needed and DF set (local MTU 1500)");
+        assert_eq!((from, seq), (None, 77));
+    }
+
+    #[test]
+    fn error_queue_without_the_struct_or_the_request_is_ignored() {
+        let dst = "192.0.2.1".parse().ok();
+        let good = (
+            libc::IPPROTO_IP,
+            libc::IP_RECVERR,
+            extended_err(libc::SO_EE_ORIGIN_ICMP, 3, 1, 0, 0, None),
+        );
+        assert_eq!(
+            parse_error_queue(Proto::V4, dst, &echo_request(Proto::V4, 1), &[]),
+            None
+        );
+        assert_eq!(
+            parse_error_queue(Proto::V4, dst, &[8, 0, 0], std::slice::from_ref(&good)),
+            None
+        );
+        let short = (libc::IPPROTO_IP, libc::IP_RECVERR, vec![2; 4]);
+        assert_eq!(
+            parse_error_queue(Proto::V4, dst, &echo_request(Proto::V4, 1), &[short]),
+            None
+        );
+        // The control message of the other family does not match.
+        let v6 = (libc::IPPROTO_IPV6, libc::IPV6_RECVERR, good.2.clone());
+        assert_eq!(
+            parse_error_queue(Proto::V4, dst, &echo_request(Proto::V4, 1), &[v6]),
+            None
+        );
+    }
+
+    #[test]
+    fn raw_ipv4_error_packet_gives_an_error_event() {
+        let sock = Sock {
+            socket: Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap(),
+            proto: Proto::V4,
+            mode: SocketMode::Raw,
+            ttl: None,
+            dont_fragment: None,
+        };
+        let ident = 0x5054;
+        // Outer IPv4 header from the router 192.0.2.254, then ICMP type 11, then the original
+        // IPv4 header and the first 8 bytes of the echo request.
+        let mut original = vec![
+            0x45, 0, 0, 60, 0, 0, 0, 0, 1, 1, 0, 0, 192, 0, 2, 99, 198, 51, 100, 7,
+        ];
+        let mut request = Vec::new();
+        let token = Token {
+            nonce: 0,
+            host: HostId(1),
+            epoch: 0,
+            sent_ns: 0,
+        };
+        packet::build_echo_request(&mut request, Proto::V4, ident, 31, &token, 32);
+        original.extend_from_slice(&request[..8]);
+        let mut icmp = vec![11, 0, 0, 0, 0, 0, 0, 0];
+        icmp.extend(original);
+        let mut packet_bytes = vec![
+            0x45, 0, 0, 0, 0, 0, 0, 0, 250, 1, 0, 0, 192, 0, 2, 254, 192, 0, 2, 99,
+        ];
+        packet_bytes.extend(icmp);
+        let received = Received {
+            len: packet_bytes.len(),
+            src: Some("192.0.2.254".parse().unwrap()),
+            at_ns: Some(1),
+            ttl: None,
+        };
+        let event = to_event(&sock, ident, &packet_bytes, &received);
+        assert_eq!(
+            event,
+            Some(BackendEvent::Error {
+                dst: "198.51.100.7".parse().unwrap(),
+                seq: 31,
+                from: Some("192.0.2.254".parse().unwrap()),
+                text: "Time to live exceeded".into(),
+            })
+        );
+        // The error for the echo request of another process is ignored.
+        assert_eq!(to_event(&sock, ident + 1, &packet_bytes, &received), None);
     }
 
     #[test]

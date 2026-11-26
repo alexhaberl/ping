@@ -1,7 +1,7 @@
 ---
 id: P05
 title: M4 ICMP errors, TTL and DF, IPv6, continuous resolve
-status: planned
+status: in_progress
 ---
 
 ## Goal
