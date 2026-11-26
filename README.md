@@ -5,6 +5,8 @@ It has a GUI (`pingtool`) and a command without a GUI (`pingtool-cli`).
 The two programs use the same engine.
 pingtool runs on Linux (x86_64 and aarch64).
 
+![pingtool in the dark theme: two DOWN hosts at the top with a red background, one UNRESOLVED host, 19 UP hosts, and one PAUSED host](docs/screenshots/main.png)
+
 ## Usage
 
     pingtool [--hosts FILE]
@@ -80,6 +82,11 @@ The window has these parts, from the top:
 7. The event panel: the newest state changes first. It starts collapsed. Click its title to open it. Its title shows the count and the last change to `DOWN`, `UNRESOLVED`, or `STALE`, also when the panel is collapsed. Filter by the selected hosts or by the new state. **Copy** copies the shown events as tab-separated text.
 8. The status bar: socket type, number of hosts, probes for each second, data age, and diagnostic counters.
 
+Select **View > Theme** for the light theme, the dark theme, or the theme of the system.
+Select **View > Density** for the row height: compact, normal, or comfortable.
+
+![pingtool in the light theme with compact rows](docs/screenshots/light.png)
+
 To work with hosts:
 
 - Click a row to select it. Ctrl-click adds a row. Shift-click selects a range.
@@ -103,6 +110,8 @@ Keys (when no text field has the focus):
 
 The detail panel shows all values of the first selected host, a plot of the last 600 results, and its last 10 state changes. Its buttons Pause or Resume, Reset counters, Copy IP, and Remove act on that host only.
 A lost probe is a square at the top of the plot.
+
+![The detail panel of the selected host fw-edge01, with its buttons and all its values](docs/screenshots/detail.png)
 
 ### States
 
@@ -329,6 +338,14 @@ To test:
 The tests in `tests/netns/` need no root.
 They need user namespaces (`unshare -rn`).
 The loss test also needs `tc` and the kernel module `sch_netem`.
+
+To make the screenshots in `docs/screenshots/` again:
+
+    cargo build -p pingtool-gui
+    scripts/screenshots.sh
+
+The script needs a display, ping sockets, and Pillow (`python3-pil`).
+The GUI writes each image itself, so the colors are those of the renderer.
 
 ## See also
 

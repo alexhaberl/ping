@@ -42,6 +42,13 @@ struct Cli {
     /// Sort the table by the column with this key at the start, for example rtt. For tests.
     #[arg(long, value_name = "KEY", hide = true)]
     sort: Option<String>,
+    /// Write the window as a binary PPM image to FILE 1 s before --quit-after closes it.
+    /// For the screenshots of the README.
+    #[arg(long, value_name = "FILE", hide = true, requires = "quit_after")]
+    screenshot: Option<PathBuf>,
+    /// Select the host with this target when it shows in the table. For screenshots.
+    #[arg(long, value_name = "TARGET", hide = true)]
+    select: Option<String>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -76,7 +83,12 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "pingtool",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, startup, cli.quit_after, sort)))),
+        Box::new(move |cc| {
+            let mut app = app::App::new(cc, startup, cli.quit_after, sort);
+            app.screenshot = cli.screenshot.map(|path| (path, false));
+            app.select_target = cli.select;
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|err| anyhow::anyhow!("The GUI did not start: {err}"))
 }

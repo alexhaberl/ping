@@ -88,6 +88,18 @@ fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> egui::Response {
     response
 }
 
+/// Writes `image` to `path` as a binary PPM image (P6). The format needs no library. The
+/// screenshots of the README are converted from it.
+fn write_ppm(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Result<()> {
+    let [width, height] = image.size;
+    let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
+    data.reserve(width * height * 3);
+    for pixel in &image.pixels {
+        data.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b()]);
+    }
+    std::fs::write(path, data)
+}
+
 /// Returns the logo part at the point (`x`, `y`) of the 64 x 64 area of
 /// `packaging/pingtool.svg`: 1 for blue, 2 for teal, 0 for nothing.
 ///
@@ -265,6 +277,11 @@ pub struct App {
     debug: Debug,
     started: Instant,
     quit_after: Option<Duration>,
+    /// Write a screenshot to this file 1 s before `quit_after`. The flag is true after the
+    /// request.
+    pub screenshot: Option<(PathBuf, bool)>,
+    /// Select the host with this target when it shows in the snapshot.
+    pub select_target: Option<String>,
     /// Number of frames since the start. The log at the exit gives it.
     frames: u64,
     /// Text buffer for numbers. The app uses it again in each frame.
@@ -381,6 +398,8 @@ impl App {
             debug: Debug::default(),
             started: Instant::now(),
             quit_after: None,
+            screenshot: None,
+            select_target: None,
             frames: 0,
             text: String::with_capacity(256),
             table,
@@ -561,8 +580,30 @@ impl App {
         if self.show_debug {
             self.debug_window(ui);
         }
+        if let Some(target) = &self.select_target
+            && let Some(row) = self.snapshot.rows.iter().find(|r| *r.target == **target)
+        {
+            self.table.selection.ids = HashSet::from([row.id]);
+            self.send(Command::Select(Some(row.id)));
+            self.select_target = None;
+        }
         if let Some(limit) = self.quit_after {
             let elapsed = self.started.elapsed();
+            let shot_at = limit.saturating_sub(Duration::from_secs(1));
+            if let Some((path, requested)) = &mut self.screenshot {
+                if !*requested && elapsed >= shot_at {
+                    *requested = true;
+                    let path = path.clone();
+                    ui.ctx().request_screenshot(move |image| {
+                        if let Err(err) = write_ppm(&path, &image) {
+                            tracing::error!(error = %err, "The screenshot was not written");
+                        }
+                    });
+                    ui.ctx().request_repaint();
+                } else if !*requested {
+                    ui.ctx().request_repaint_after(shot_at - elapsed);
+                }
+            }
             if elapsed >= limit {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
