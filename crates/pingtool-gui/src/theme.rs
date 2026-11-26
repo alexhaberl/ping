@@ -99,6 +99,10 @@ pub const WIDTH_ADD: f32 = 300.0;
 pub const WIDTH_FILTER: f32 = 260.0;
 /// Width of the detail panel at the start.
 pub const WIDTH_DETAIL: f32 = 320.0;
+/// Width of the file picker.
+pub const WIDTH_PICKER: f32 = 640.0;
+/// Height of the list of the file picker.
+pub const HEIGHT_PICKER_LIST: f32 = 320.0;
 /// Height of the open event panel at the start.
 pub const HEIGHT_EVENTS: f32 = 160.0;
 /// Smallest width of the detail panel.

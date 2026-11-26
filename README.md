@@ -269,6 +269,8 @@ An IPv6 prefix must be `/112` or longer.
 pingtool reports each line with an error and its line number, and uses the other lines.
 
 Select **File > Import hosts...** to add the hosts of a file.
+The file picker of pingtool opens. Double-click a folder to open it, and a file to import it. Up, Down, Enter, and Backspace also work.
+**System dialog...** in the picker opens the file dialog of your desktop instead, for example for bookmarks and network folders.
 The import skips each host that exists with the same settings.
 Select **File > Export all n hosts...** or **Export n selected hosts...** to write a host list with all fields.
 

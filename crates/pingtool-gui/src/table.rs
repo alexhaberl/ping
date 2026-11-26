@@ -844,6 +844,8 @@ pub struct Table {
     pub columns: Vec<Column>,
     /// Row height setting.
     pub density: pingtool_core::model::Density,
+    /// The keys of the table work. False while a dialog is open.
+    pub keys_enabled: bool,
     /// Fixed top of the sparkline scale in milliseconds. 0 gives each host its own scale.
     pub spark_scale_ms: u32,
     /// Widths that the user set, by column key. A column without an entry gets its fit.
@@ -885,6 +887,7 @@ impl Table {
             selection: Selection::default(),
             columns: columns_from_keys(column_keys),
             density: pingtool_core::model::Density::Normal,
+            keys_enabled: true,
             spark_scale_ms: 0,
             widths: BTreeMap::new(),
             fit: Fit::default(),
@@ -940,7 +943,8 @@ impl Table {
                 input.modifiers.command && input.key_pressed(egui::Key::A),
             )
         });
-        if select_all && !ui.ctx().egui_wants_keyboard_input() {
+        let keys = self.keys_enabled && !ui.ctx().egui_wants_keyboard_input();
+        if select_all && keys {
             self.selection.select_all(&self.view.ids);
             changed = true;
         }
@@ -959,7 +963,7 @@ impl Table {
         let page = ((ui.available_height() / row_height) as isize - 2).max(1);
         let spacing = ui.spacing().item_spacing;
         let mut scroll_to = None;
-        if !ui.ctx().egui_wants_keyboard_input() {
+        if keys {
             let nav = ui.input(|i| {
                 [
                     (egui::Key::ArrowDown, Nav::By(1)),

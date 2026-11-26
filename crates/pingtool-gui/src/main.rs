@@ -10,6 +10,7 @@ mod app;
 mod detail;
 mod dialogs;
 mod eventlog;
+mod filepicker;
 mod semantics;
 mod summary;
 mod table;

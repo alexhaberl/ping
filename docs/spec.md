@@ -95,6 +95,7 @@ pingtool/
       src/detail.rs           detail panel with egui_plot
       src/dialogs.rs          add hosts, edit hosts, settings, privilege error
       src/eventlog.rs         event panel
+      src/filepicker.rs       file picker for import and export
     pingtool-cli/
       src/main.rs             headless run and bench commands
   tests/
@@ -652,6 +653,14 @@ Event panel:
 - Edit hosts: the fields of `HostPatch`. A field that differs between the selected hosts shows "(mixed)" and stays unchanged unless the user edits it.
 - Settings: the keys of section 3.4.
 - Privilege error: section 8.1.
+- File picker (`filepicker.rs`, ADR-012) for import and export, in the style of the GUI:
+  - A path field (Enter goes to the folder), Up, and Home.
+  - Folders first, then files, each in natural order. Each row has a drawn folder or page, the name, the size, and the local time of the last change.
+  - A filter "Host lists" (`*.csv`, `*.txt` for an import, `*.csv` for an export) or "All files", and the option "Hidden files".
+  - Keys: Up and Down select, Enter opens a folder or picks a file, Backspace goes up, Esc closes.
+  - An export has a file name field. A name without an extension gets `.csv`. A file that exists needs a second click on **Replace**.
+  - **System dialog...** opens the file dialog of the desktop (rfd with the xdg portal).
+  - It starts in the folder of the last import or export of the session, else in the home folder. It reads a folder only on a change.
 
 ### 7.6 Performance rules for the GUI
 

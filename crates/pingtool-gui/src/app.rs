@@ -13,6 +13,7 @@ use pingtool_core::{
 };
 
 use crate::dialogs::{self, AddDialog, EditDialog, SettingsDialog, StartErrorAction};
+use crate::filepicker;
 use crate::semantics;
 use crate::table::{Column, MenuTarget, RowAction, Table};
 use crate::theme;
@@ -306,6 +307,12 @@ pub struct App {
     /// A file dialog is open.
     picking: bool,
     import_report: Option<ImportReport>,
+    /// The file picker of the GUI for import and export.
+    file_picker: filepicker::FilePicker,
+    /// The hosts of an export while the picker is open.
+    export_hosts: Option<Vec<HostConfigWithoutId>>,
+    /// The folder of the last import or export in this session.
+    last_dir: Option<PathBuf>,
 }
 
 impl App {
@@ -397,6 +404,9 @@ impl App {
             picked: std::sync::mpsc::channel(),
             picking: false,
             import_report: None,
+            file_picker: filepicker::FilePicker::default(),
+            export_hosts: None,
+            last_dir: None,
         }
     }
 
@@ -443,6 +453,11 @@ impl App {
             self.applied_theme = self.settings.ui.theme;
         }
         self.table.density = self.settings.ui.density;
+        // The keys of the table do not work while a dialog is open.
+        self.table.keys_enabled = !(self.add_dialog.open
+            || self.edit_dialog.open
+            || self.settings_dialog.open
+            || self.file_picker.open);
         self.table.spark_scale_ms = self.settings.ui.spark_scale_ms;
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             self.focus_filter = true;
@@ -525,6 +540,9 @@ impl App {
         if let Some(settings) = self.settings_dialog.show(ui) {
             self.apply_settings(settings);
         }
+        if let Some(outcome) = self.file_picker.show(ui) {
+            self.picked_file(ui.ctx(), outcome);
+        }
         while let Ok(picked) = self.picked.1.try_recv() {
             self.picking = false;
             match picked {
@@ -559,25 +577,25 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui
-                        .add_enabled(!self.picking, egui::Button::new("Import hosts..."))
+                        .add_enabled(!self.picking(), egui::Button::new("Import hosts..."))
                         .clicked()
                     {
-                        self.pick_import(ui.ctx());
+                        self.pick_import();
                     }
                     let all = self.snapshot.rows.len();
                     let selected = self.table.selection.ids.len();
                     let export_all = format!("Export all {all} hosts...");
                     if ui
-                        .add_enabled(!self.picking && all > 0, egui::Button::new(export_all))
+                        .add_enabled(!self.picking() && all > 0, egui::Button::new(export_all))
                         .clicked()
                     {
                         let hosts = self.snapshot.rows.iter().map(config_of).collect();
-                        self.pick_export(ui.ctx(), hosts);
+                        self.pick_export(hosts);
                     }
                     let export_selected = format!("Export {selected} selected hosts...");
                     if ui
                         .add_enabled(
-                            !self.picking && selected > 0,
+                            !self.picking() && selected > 0,
                             egui::Button::new(export_selected),
                         )
                         .clicked()
@@ -590,7 +608,7 @@ impl App {
                             .filter(|r| ids.contains(&r.id))
                             .map(config_of)
                             .collect();
-                        self.pick_export(ui.ctx(), hosts);
+                        self.pick_export(hosts);
                     }
                     ui.separator();
                     if ui.button("Settings...").clicked() {
@@ -822,9 +840,53 @@ impl App {
         }
     }
 
-    /// Opens a file dialog for an import on its own thread, so that the window keeps its
-    /// updates.
-    fn pick_import(&mut self, ctx: &egui::Context) {
+    /// Opens the file picker for an import.
+    fn pick_import(&mut self) {
+        self.export_hosts = None;
+        self.file_picker.open(
+            filepicker::Mode::Open,
+            "Import hosts",
+            "Import",
+            &["csv", "txt"],
+            self.last_dir.as_deref(),
+            "",
+        );
+    }
+
+    /// Opens the file picker for an export of `hosts`.
+    fn pick_export(&mut self, hosts: Vec<HostConfigWithoutId>) {
+        self.export_hosts = Some(hosts);
+        self.file_picker.open(
+            filepicker::Mode::Save,
+            "Export hosts",
+            "Export",
+            &["csv"],
+            self.last_dir.as_deref(),
+            "hosts.csv",
+        );
+    }
+
+    /// Uses the result of the file picker.
+    fn picked_file(&mut self, ctx: &egui::Context, outcome: filepicker::Outcome) {
+        self.last_dir = Some(self.file_picker.dir().to_path_buf());
+        let hosts = self.export_hosts.take();
+        match (outcome, hosts) {
+            (filepicker::Outcome::Picked(path), Some(hosts)) => self.export(&path, &hosts),
+            (filepicker::Outcome::Picked(path), None) => self.import(&path),
+            (filepicker::Outcome::System, Some(hosts)) => self.system_export(ctx, hosts),
+            (filepicker::Outcome::System, None) => self.system_import(ctx),
+            (filepicker::Outcome::Cancel, _) => {}
+        }
+    }
+
+    /// Reports whether a file picker or a system file dialog is open.
+    fn picking(&self) -> bool {
+        self.picking || self.file_picker.open
+    }
+
+    /// Opens the file dialog of the desktop for an import on its own thread, so that the
+    /// window keeps its updates.
+    fn system_import(&mut self, ctx: &egui::Context) {
         self.picking = true;
         let sender = self.picked.0.clone();
         let ctx = ctx.clone();
@@ -838,8 +900,8 @@ impl App {
         });
     }
 
-    /// Opens a file dialog for an export of `hosts` on its own thread.
-    fn pick_export(&mut self, ctx: &egui::Context, hosts: Vec<HostConfigWithoutId>) {
+    /// Opens the file dialog of the desktop for an export of `hosts` on its own thread.
+    fn system_export(&mut self, ctx: &egui::Context, hosts: Vec<HostConfigWithoutId>) {
         self.picking = true;
         let sender = self.picked.0.clone();
         let ctx = ctx.clone();
