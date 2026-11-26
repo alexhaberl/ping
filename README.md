@@ -84,6 +84,7 @@ To work with hosts:
 - Click a row to select it. Ctrl-click adds a row. Shift-click selects a range.
 - Right-click a row for Pause, Resume, Reset counters, Edit settings, Copy target, Copy IP, and Remove.
 - Click a column header to sort. Click it again to change the direction.
+- A `DOWN` row has a red background, and its loss is red. A `DEGRADED` row shows the value at or above its threshold in amber. A row that changes its state is highlighted for 2 s.
 - Right-click a column header, or select **View > Columns**, to show, hide, or move columns.
 
 Keys (when no text field has the focus):
@@ -92,6 +93,7 @@ Keys (when no text field has the focus):
 |---|---|
 | Ctrl+F | Put the focus on the filter |
 | Ctrl+A | Select all hosts that the filter shows |
+| Up, Down, Page Up, Page Down, Home, End | Select another row. With Shift, extend the selection |
 | Space | Pause the selected hosts. If all of them have the state `PAUSED`, resume them |
 | Delete | Remove the selected hosts (Undo is available for 10 s) |
 | Enter | Edit the settings of the selected hosts |

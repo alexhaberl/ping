@@ -141,6 +141,34 @@ pub fn color(state: State, dark: bool) -> Color32 {
     if dark { look.dark } else { look.light }
 }
 
+/// Time in which the highlight of a state change fades out.
+pub const TRANSITION: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Returns the background tint of a row in `state`.
+///
+/// Only `DOWN` has a tint, so that a host that needs action stands out from a distance.
+/// The shape and the label stay the main channels. The tint is faint, so that the text
+/// keeps its contrast.
+pub fn row_tint(state: State, dark: bool) -> Option<Color32> {
+    (state == State::Down)
+        .then(|| color(State::Down, dark).gamma_multiply(if dark { 0.16 } else { 0.12 }))
+}
+
+/// Returns the background of a row that changed to `state`, `progress` from 0 (the change)
+/// to 1 (the end of [`TRANSITION`]). The highlight fades out. It does not flash.
+pub fn transition_tint(state: State, dark: bool, progress: f32) -> Color32 {
+    color(state, dark).gamma_multiply(0.22 * (1.0 - progress.clamp(0.0, 1.0)))
+}
+
+/// Reports whether a change from `from` to `to` gets a highlight.
+///
+/// The first result of a host after the start, an add, or a reset is not a change that
+/// the operator must see, so a change from `PENDING` gets none. A pause by the user also
+/// gets none.
+pub fn highlights(from: State, to: State) -> bool {
+    from != to && from != State::Pending && to != State::Paused && from != State::Paused
+}
+
 /// Side of the square in which [`draw_shape`] draws, for a text of the given height.
 pub fn shape_size(text_height: f32) -> f32 {
     (text_height * 0.8).round()
@@ -347,6 +375,28 @@ mod tests {
                 assert_ne!(color(state, true), color(alert, true));
             }
         }
+    }
+
+    #[test]
+    fn only_down_has_a_row_tint() {
+        for state in State::ALL {
+            for dark in [false, true] {
+                assert_eq!(row_tint(state, dark).is_some(), state == State::Down);
+            }
+        }
+    }
+
+    #[test]
+    fn transitions_from_pending_and_pauses_have_no_highlight() {
+        assert!(highlights(State::Up, State::Down));
+        assert!(highlights(State::Down, State::Up));
+        assert!(!highlights(State::Pending, State::Up));
+        assert!(!highlights(State::Up, State::Paused));
+        assert!(!highlights(State::Paused, State::Up));
+        assert!(!highlights(State::Up, State::Up));
+        let start = transition_tint(State::Down, true, 0.0);
+        let end = transition_tint(State::Down, true, 1.0);
+        assert!(start.a() > 0 && end.a() == 0);
     }
 
     #[test]

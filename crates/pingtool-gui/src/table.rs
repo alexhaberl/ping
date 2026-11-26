@@ -597,6 +597,19 @@ pub struct Selection {
     pub ids: HashSet<HostId>,
     /// The host of the last click without Shift. A Shift-click selects the range from it.
     anchor: Option<HostId>,
+    /// The host of the last click or key. The arrow keys move from it.
+    cursor: Option<HostId>,
+}
+
+/// A key that moves the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav {
+    /// Up or down by this number of rows.
+    By(isize),
+    /// The first row.
+    First,
+    /// The last row.
+    Last,
 }
 
 impl Selection {
@@ -606,6 +619,7 @@ impl Selection {
     /// - A Ctrl-click adds a host or removes it.
     /// - A Shift-click selects the range from the anchor to `id`. With Ctrl, it adds the range.
     pub fn click(&mut self, id: HostId, modifiers: Modifiers, order: &[HostId]) {
+        self.cursor = Some(id);
         if modifiers.shift
             && let Some(anchor) = self.anchor
             && let (Some(from), Some(to)) = (
@@ -631,6 +645,35 @@ impl Selection {
         self.anchor = Some(id);
     }
 
+    /// Moves the selection for a key. With `extend`, it selects the range from the anchor,
+    /// as a Shift-click does. Returns the index of the new row in `order`.
+    pub fn navigate(&mut self, nav: Nav, extend: bool, order: &[HostId]) -> Option<usize> {
+        let last = order.len().checked_sub(1)?;
+        let current = self
+            .cursor
+            .or(self.anchor)
+            .and_then(|id| order.iter().position(|x| *x == id));
+        let index = match (nav, current) {
+            (Nav::First, _) => 0,
+            (Nav::Last, _) => last,
+            (Nav::By(step), Some(at)) => at.saturating_add_signed(step).min(last),
+            (Nav::By(step), None) => {
+                if step < 0 {
+                    last
+                } else {
+                    0
+                }
+            }
+        };
+        let modifiers = if extend {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        self.click(order[index], modifiers, order);
+        Some(index)
+    }
+
     /// Selects all hosts of `order`.
     pub fn select_all(&mut self, order: &[HostId]) {
         self.ids.clear();
@@ -646,6 +689,9 @@ impl Selection {
         self.ids.retain(|id| existing.contains(id));
         if self.anchor.is_some_and(|id| !existing.contains(&id)) {
             self.anchor = None;
+        }
+        if self.cursor.is_some_and(|id| !existing.contains(&id)) {
+            self.cursor = None;
         }
     }
 
@@ -795,6 +841,12 @@ pub struct Table {
     fit: Fit,
     /// A new value gives the table new start widths: the user widths and the fits.
     generation: u64,
+    /// The state of each host in the last snapshot, to find state changes.
+    last_states: HashMap<HostId, State>,
+    /// The hosts that changed their state, and the time of the change.
+    changed_at: HashMap<HostId, std::time::Instant>,
+    /// The snapshot of `last_states`.
+    seq_of_states: u64,
     seq_of_selection_check: u64,
     buf: String,
 }
@@ -825,6 +877,9 @@ impl Table {
             widths: BTreeMap::new(),
             fit: Fit::default(),
             generation: 0,
+            last_states: HashMap::new(),
+            changed_at: HashMap::new(),
+            seq_of_states: 0,
             seq_of_selection_check: 0,
             buf: String::with_capacity(64),
         }
@@ -877,9 +932,42 @@ impl Table {
             self.selection.select_all(&self.view.ids);
             changed = true;
         }
+        self.track_changes(snapshot, stale);
+        let instant = std::time::Instant::now();
+        self.changed_at
+            .retain(|_, at| instant.duration_since(*at) < semantics::TRANSITION);
+        if !self.changed_at.is_empty() {
+            // The highlight fades in steps of 4 frames per second, only while it shows.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
 
         let text_height = ui.text_style_height(&egui::TextStyle::Body);
         let row_height = crate::theme::row_height(self.density, text_height);
+        let page = ((ui.available_height() / row_height) as isize - 2).max(1);
+        let spacing = ui.spacing().item_spacing;
+        let mut scroll_to = None;
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let nav = ui.input(|i| {
+                [
+                    (egui::Key::ArrowDown, Nav::By(1)),
+                    (egui::Key::ArrowUp, Nav::By(-1)),
+                    (egui::Key::PageDown, Nav::By(page)),
+                    (egui::Key::PageUp, Nav::By(-page)),
+                    (egui::Key::Home, Nav::First),
+                    (egui::Key::End, Nav::Last),
+                ]
+                .into_iter()
+                .find(|(key, _)| i.key_pressed(*key))
+                .map(|(_, nav)| nav)
+            });
+            if let Some(nav) = nav {
+                scroll_to = self
+                    .selection
+                    .navigate(nav, modifiers.shift, &self.view.ids);
+                changed |= scroll_to.is_some();
+            }
+        }
         let dark = ui.visuals().dark_mode;
         let now = SystemTime::now();
 
@@ -900,6 +988,9 @@ impl Table {
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
+        if let Some(index) = scroll_to {
+            builder = builder.scroll_to_row(index, None);
+        }
         for (column, &start) in self.columns.iter().zip(&starts) {
             builder = builder.column(match column {
                 // The State column never changes its width.
@@ -923,6 +1014,7 @@ impl Table {
             selection,
             sort,
             buf,
+            changed_at,
             ..
         } = self;
         builder
@@ -971,8 +1063,18 @@ impl Table {
                     } else {
                         row.state
                     };
+                    let tint = semantics::row_tint(state, dark).or_else(|| {
+                        let at = changed_at.get(&row.id)?;
+                        let progress = instant.duration_since(*at).as_secs_f32()
+                            / semantics::TRANSITION.as_secs_f32();
+                        Some(semantics::transition_tint(state, dark, progress))
+                    });
                     for &column in columns.iter() {
                         table_row.col(|ui| {
+                            if let Some(tint) = tint {
+                                let rect = ui.max_rect().expand2(0.5 * spacing);
+                                ui.painter().rect_filled(rect, 0.0, tint);
+                            }
                             cell(ui, column, row, state, thresholds, now, buf);
                             if stale {
                                 semantics::hatch(ui.painter(), ui.max_rect(), dark);
@@ -1042,6 +1144,32 @@ impl Table {
             action,
             columns_changed,
             widths_changed,
+        }
+    }
+
+    /// Finds the hosts that changed their state since the last snapshot.
+    ///
+    /// It runs once for each snapshot, not for each frame.
+    fn track_changes(&mut self, snapshot: &Snapshot, stale: bool) {
+        if stale || snapshot.seq == self.seq_of_states {
+            return;
+        }
+        self.seq_of_states = snapshot.seq;
+        let at = std::time::Instant::now();
+        let first = self.last_states.is_empty();
+        if self.last_states.len() > snapshot.rows.len() {
+            // Hosts were removed.
+            let ids: HashSet<HostId> = snapshot.rows.iter().map(|r| r.id).collect();
+            self.last_states.retain(|id, _| ids.contains(id));
+        }
+        for row in &snapshot.rows {
+            let before = self.last_states.insert(row.id, row.state);
+            if !first
+                && let Some(before) = before
+                && semantics::highlights(before, row.state)
+            {
+                self.changed_at.insert(row.id, at);
+            }
         }
     }
 
@@ -1375,15 +1503,61 @@ fn cell(
             None => buf.push_str(format::MISSING),
         },
     }
-    let text = if column.monospace() {
+    let mut text = if column.monospace() {
         egui::RichText::new(buf.as_str()).monospace()
     } else {
         egui::RichText::new(buf.as_str())
     };
+    if let Some(color) = emphasis(column, row, state, thresholds, ui.visuals().dark_mode) {
+        text = text.color(color).strong();
+    } else if is_zero(column, row) {
+        text = text.color(crate::theme::palette(ui.visuals().dark_mode).text_muted);
+    }
     if column.numeric() {
         right(ui, text);
     } else {
         ui.add(egui::Label::new(text).truncate());
+    }
+}
+
+/// Returns the color of a value that caused the state of the row, or `None`.
+///
+/// A `DOWN` row shows its loss in the `DOWN` color. A `DEGRADED` row shows the value at or
+/// above its threshold in the `DEGRADED` color: the loss, the Avg 10, or both.
+fn emphasis(
+    column: Column,
+    row: &RowSnapshot,
+    state: State,
+    thresholds: &StateSettings,
+    dark: bool,
+) -> Option<egui::Color32> {
+    match (state, column) {
+        (State::Down, Column::Loss | Column::Lost) => Some(semantics::color(State::Down, dark)),
+        (State::Degraded, Column::Loss)
+            if row.loss_pct.is_some_and(|l| l >= thresholds.loss_warn_pct) =>
+        {
+            Some(semantics::color(State::Degraded, dark))
+        }
+        (State::Degraded, Column::Avg10)
+            if thresholds.rtt_warn_ms > 0.0
+                && row
+                    .avg10_us
+                    .is_some_and(|us| us as f32 / 1000.0 >= thresholds.rtt_warn_ms) =>
+        {
+            Some(semantics::color(State::Degraded, dark))
+        }
+        _ => None,
+    }
+}
+
+/// Reports whether a loss or a lost counter is zero. A zero is muted, so that the values
+/// that are not zero stand out.
+fn is_zero(column: Column, row: &RowSnapshot) -> bool {
+    match column {
+        Column::Loss => row.loss_pct == Some(0.0),
+        Column::Lost => row.lost == 0,
+        Column::Late => row.late == 0,
+        _ => false,
     }
 }
 
@@ -1975,6 +2149,76 @@ mod tests {
         // A user width is never changed.
         table.widths.insert("ip".into(), 250.0);
         assert_eq!(table.start_widths(700.0, 6.0)[ip], 250.0);
+    }
+
+    #[test]
+    fn keys_move_and_extend_the_selection_in_view_order() {
+        let order = [5, 3, 8, 1].map(HostId).to_vec();
+        let mut sel = Selection::default();
+        assert_eq!(sel.navigate(Nav::By(1), false, &order), Some(0));
+        assert_eq!(sel.navigate(Nav::By(1), false, &order), Some(1));
+        assert_eq!(sel.ids, HashSet::from([HostId(3)]));
+        assert_eq!(sel.navigate(Nav::By(1), true, &order), Some(2));
+        assert_eq!(sel.navigate(Nav::By(1), true, &order), Some(3));
+        assert_eq!(sel.ids, [3, 8, 1].map(HostId).into_iter().collect());
+        assert_eq!(sel.navigate(Nav::By(10), false, &order), Some(3));
+        assert_eq!(sel.navigate(Nav::By(-10), false, &order), Some(0));
+        assert_eq!(sel.navigate(Nav::Last, false, &order), Some(3));
+        assert_eq!(sel.navigate(Nav::First, true, &order), Some(0));
+        assert_eq!(sel.ids.len(), 4);
+        assert_eq!(
+            Selection::default().navigate(Nav::By(-1), false, &order),
+            Some(3)
+        );
+        assert_eq!(Selection::default().navigate(Nav::By(1), false, &[]), None);
+    }
+
+    #[test]
+    fn a_state_change_gets_a_highlight_but_the_first_snapshot_does_not() {
+        let mut table = Table::new(&[]);
+        let mut a = row(1, "10.0.0.1");
+        let mut b = row(2, "10.0.0.2");
+        b.state = State::Pending;
+        table.track_changes(&snapshot(1, vec![a.clone(), b.clone()]), false);
+        assert!(table.changed_at.is_empty());
+        a.state = State::Down;
+        b.state = State::Up;
+        table.track_changes(&snapshot(2, vec![a.clone(), b.clone()]), false);
+        assert!(table.changed_at.contains_key(&HostId(1)));
+        // PENDING to UP is the first result, not a change for the operator.
+        assert!(!table.changed_at.contains_key(&HostId(2)));
+        // With old data, no change is found.
+        a.state = State::Up;
+        table.changed_at.clear();
+        table.track_changes(&snapshot(3, vec![a]), true);
+        assert!(table.changed_at.is_empty());
+    }
+
+    #[test]
+    fn only_the_values_that_caused_the_state_are_emphasized() {
+        let thresholds = StateSettings {
+            loss_warn_pct: 5.0,
+            rtt_warn_ms: 50.0,
+            ..StateSettings::default()
+        };
+        let mut r = row(1, "10.0.0.1");
+        r.loss_pct = Some(10.0);
+        r.avg10_us = Some(20_000);
+        let degraded = |c| emphasis(c, &r, State::Degraded, &thresholds, true);
+        assert_eq!(
+            degraded(Column::Loss),
+            Some(semantics::color(State::Degraded, true))
+        );
+        assert_eq!(degraded(Column::Avg10), None);
+        assert_eq!(degraded(Column::Rtt), None);
+        let down = emphasis(Column::Loss, &r, State::Down, &thresholds, true);
+        assert_eq!(down, Some(semantics::color(State::Down, true)));
+        assert_eq!(
+            emphasis(Column::Loss, &r, State::Up, &thresholds, true),
+            None
+        );
+        r.loss_pct = Some(0.0);
+        assert!(is_zero(Column::Loss, &r) && is_zero(Column::Lost, &r));
     }
 
     #[test]

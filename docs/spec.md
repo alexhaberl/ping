@@ -475,6 +475,10 @@ Rules:
 - `PENDING`, `PAUSED`, `STALE`, and `UNRESOLVED` never use the `UP` color.
 - The `DOWN` and `DEGRADED` colors are only for states. Selection, links, and buttons use the egui accent color.
 - The table stays readable in grayscale, because the shape and the label carry the state.
+- Only a `DOWN` row has a background tint: the `DOWN` color, faint. Its loss and lost values use the `DOWN` color.
+- A `DEGRADED` row shows only the value at or above its threshold in the `DEGRADED` color: the loss, the Avg 10, or both.
+- A loss, lost, or late value of 0 uses the muted text color.
+- A row that changed its state gets a faint background in the color of the new state. It fades out in 2 s and does not flash. A change from `PENDING`, and a pause or a resume, get no highlight.
 
 ### 6.2 Numbers and time
 
@@ -601,6 +605,7 @@ Keys:
 - The Delete key removes the selected hosts.
 - Enter opens the edit dialog.
 - Ctrl+F puts the focus on the filter.
+- Up, Down, Page Up, Page Down, Home, and End select another row in the order of the view, and scroll it into view. With Shift, they extend the selection from the anchor.
 - Ctrl+plus and Ctrl+minus change the zoom.
 
 ### 7.4 Detail panel
@@ -621,6 +626,7 @@ Keys:
 
 - Do not allocate per row per frame. Format numbers into a reused `String`.
 - Do not request a repaint in a loop. Repaint comes from the engine callback and from user input.
+  The one exception: while a state change highlight shows, the table asks for a repaint after 250 ms. This ends 2 s after the last change.
 - Show the frame time in a debug overlay (View, Debug) in debug and release builds.
 
 ## 8. Platform integration
