@@ -1,6 +1,8 @@
 #!/bin/sh
 # unreachable.sh - make sure that ICMP errors give DOWN with the ICMP reason.
 #
+# A reason in the checks is a basic regular expression for grep.
+#
 # Usage: tests/netns/unreachable.sh PINGTOOL_CLI
 #
 # The script needs no root. It makes a user and network namespace with unshare -rn, and a
@@ -16,6 +18,7 @@
 #   192.0.2.0/24     prohibit     -> ICMP "Packet filtered"
 #   198.51.100.0/24  unreachable  -> ICMP "Destination Host Unreachable"
 #   203.0.113.0/24   via veth1    -> with TTL 1: ICMP "Time to live exceeded"
+#   203.0.113.128/25 MTU 1280     -> with DF and 1400 bytes: ICMP "Frag needed and DF set"
 #
 # Exit status:
 #   0  All hosts have the expected state and reason.
@@ -64,6 +67,7 @@ nsenter -t "$router" -n sh -c '
     ip route add prohibit 192.0.2.0/24
     ip route add unreachable 198.51.100.0/24
     ip route add 203.0.113.0/24 dev veth1
+    ip route add 203.0.113.128/25 dev veth1 mtu lock 1280
 '
 
 dir=$(mktemp -d)
@@ -106,8 +110,11 @@ run_case "198.51.100.5,unreachable,1500" 6.5 \
 # Time exceeded. With icmp_ratelimit 0, the router sends each error. The kernel then sets
 # the token count of the host to 0, which also stops the route errors. So this case is last.
 nsenter -t "$router" -n sh -c 'echo 0 > /proc/sys/net/ipv4/icmp_ratelimit'
-run_case "203.0.113.5,ttl 1,,,,1" 4 \
-    '203.0.113.5 DOWN "Time to live exceeded from 10.9.0.2"'
+# After the first error, the kernel knows the path MTU, and the next sends fail locally.
+run_case "203.0.113.5,ttl 1,,,,1
+203.0.113.200,df,,,1400,,1" 4 \
+    '203.0.113.5 DOWN "Time to live exceeded from 10.9.0.2"' \
+    '203.0.113.200 DOWN "Frag needed and DF set[^"]*"'
 
 rm -rf "$dir"
 exit "$status"

@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsRawFd;
 use std::ptr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
@@ -20,24 +20,91 @@ const SEND_BUFFER: usize = 1024 * 1024;
 /// Largest ICMP message with its IPv4 header.
 const PACKET_MAX: usize = 65_536;
 
+/// A socket of a TTL and DF group closes after this time without a send. The time is
+/// longer than the largest timeout and the time for late replies.
+const IDLE_CLOSE: Duration = Duration::from_secs(60);
+
+/// The TTL and the DF flag of the first socket of each family.
+const BASE_TTL: u8 = 64;
+
 /// One ICMP socket and the options that the backend set on it.
 struct Sock {
     socket: Socket,
     proto: Proto,
     mode: SocketMode,
-    ttl: Option<u8>,
-    dont_fragment: Option<bool>,
+    ttl: u8,
+    /// IPv4 only. Always false for IPv6.
+    dont_fragment: bool,
+    /// The first socket of the family. It stays open.
+    base: bool,
+    last_send: Instant,
 }
 
-/// The Linux backend. It has one socket for each address family.
+/// Sets the TTL and the DF flag of `sock`, if they are different.
+fn configure(sock: &mut Sock, ttl: u8, dont_fragment: bool) -> io::Result<()> {
+    if sock.ttl != ttl {
+        let (level, name) = match sock.proto {
+            Proto::V4 => (libc::IPPROTO_IP, libc::IP_TTL),
+            Proto::V6 => (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS),
+        };
+        set_int(&sock.socket, level, name, ttl.into())?;
+        sock.ttl = ttl;
+    }
+    if sock.proto == Proto::V4 && sock.dont_fragment != dont_fragment {
+        let value = if dont_fragment {
+            libc::IP_PMTUDISC_DO
+        } else {
+            libc::IP_PMTUDISC_DONT
+        };
+        set_int(&sock.socket, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, value)?;
+        sock.dont_fragment = dont_fragment;
+    }
+    Ok(())
+}
+
+/// Makes a socket with the options of `open_socket` and the given TTL and DF flag.
+fn new_sock(
+    proto: Proto,
+    mode: SocketMode,
+    socket: Socket,
+    ttl: u8,
+    dont_fragment: bool,
+    base: bool,
+) -> io::Result<Sock> {
+    // Set both options once, so that the socket does not depend on the defaults of the kernel.
+    let mut sock = Sock {
+        socket,
+        proto,
+        mode,
+        ttl: 0,
+        dont_fragment: !dont_fragment,
+        base,
+        last_send: Instant::now(),
+    };
+    configure(&mut sock, ttl, dont_fragment && proto == Proto::V4)?;
+    if proto == Proto::V6 {
+        sock.dont_fragment = false;
+    }
+    Ok(sock)
+}
+
+/// The Linux backend.
+///
+/// With datagram sockets, the backend has one socket for each combination of family, TTL,
+/// and DF flag that a host uses. The kernel gives each datagram socket its own identifier,
+/// so the replies come on the socket of the request.
+///
+/// With raw sockets, the backend has one socket for each family and changes its options.
+/// Each raw socket gets all ICMP messages, so two raw sockets would give each reply twice.
 pub struct LinuxBackend {
-    v4: Option<Sock>,
-    v6: Option<Sock>,
+    socks: Vec<Sock>,
     info: BackendInfo,
     /// Identifier of the echo requests on raw sockets.
     ident: u16,
     send_buf: Vec<u8>,
     recv_buf: Vec<u8>,
+    fds: Vec<libc::pollfd>,
+    last_cleanup: Instant,
 }
 
 /// Opens a socket with `open`: first a datagram socket, then a raw socket if the operating
@@ -154,19 +221,15 @@ impl LinuxBackend {
         start_result(&v4, &v6)?;
 
         let mut info = BackendInfo::default();
-        let mut sock = |result: io::Result<(Socket, SocketMode)>, proto| match result {
-            Ok((socket, mode)) => {
+        let mut sock = |result: io::Result<(Socket, SocketMode)>, proto| match result
+            .and_then(|(socket, mode)| new_sock(proto, mode, socket, BASE_TTL, false, true))
+        {
+            Ok(sock) => {
                 match proto {
-                    Proto::V4 => info.v4 = Some(mode),
-                    Proto::V6 => info.v6 = Some(mode),
+                    Proto::V4 => info.v4 = Some(sock.mode),
+                    Proto::V6 => info.v6 = Some(sock.mode),
                 }
-                Some(Sock {
-                    socket,
-                    proto,
-                    mode,
-                    ttl: None,
-                    dont_fragment: None,
-                })
+                Some(sock)
             }
             Err(err) => {
                 let text: Arc<str> = err.to_string().into();
@@ -178,16 +241,68 @@ impl LinuxBackend {
                 None
             }
         };
-        let v4 = sock(v4, Proto::V4);
-        let v6 = sock(v6, Proto::V6);
+        let socks = [sock(v4, Proto::V4), sock(v6, Proto::V6)]
+            .into_iter()
+            .flatten()
+            .collect();
         Ok(Self {
-            v4,
-            v6,
+            socks,
             info,
             ident,
             send_buf: Vec::with_capacity(2048),
             recv_buf: vec![0; PACKET_MAX],
+            fds: Vec::new(),
+            last_cleanup: Instant::now(),
         })
+    }
+
+    /// Returns the index of the socket for a request, and opens a new socket if necessary.
+    fn socket_for(&mut self, proto: Proto, ttl: u8, dont_fragment: bool) -> io::Result<usize> {
+        let dont_fragment = dont_fragment && proto == Proto::V4;
+        let base = self
+            .socks
+            .iter()
+            .position(|s| s.base && s.proto == proto)
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EAFNOSUPPORT))?;
+        if self.socks[base].mode == SocketMode::Raw {
+            configure(&mut self.socks[base], ttl, dont_fragment)?;
+            return Ok(base);
+        }
+        if let Some(index) = self
+            .socks
+            .iter()
+            .position(|s| s.proto == proto && s.ttl == ttl && s.dont_fragment == dont_fragment)
+        {
+            return Ok(index);
+        }
+        let socket = open_socket(proto, SocketMode::Datagram)?;
+        let sock = new_sock(
+            proto,
+            SocketMode::Datagram,
+            socket,
+            ttl,
+            dont_fragment,
+            false,
+        )?;
+        tracing::debug!(
+            ?proto,
+            ttl,
+            dont_fragment,
+            "Opened a socket for a TTL and DF group"
+        );
+        self.socks.push(sock);
+        Ok(self.socks.len() - 1)
+    }
+
+    /// Closes the group sockets without a send in the last 60 s before `now`.
+    pub fn close_idle(&mut self, now: Instant) {
+        self.socks
+            .retain(|s| s.base || now.saturating_duration_since(s.last_send) < IDLE_CLOSE);
+    }
+
+    /// Returns the number of open sockets.
+    pub fn socket_count(&self) -> usize {
+        self.socks.len()
     }
 
     /// Reads all messages of one socket until the socket has no more data.
@@ -489,29 +604,34 @@ pub(crate) fn parse_error_queue(
 
 impl Backend for LinuxBackend {
     fn wait(&mut self, timeout: Duration, events: &mut Vec<BackendEvent>) {
-        let mut fds = [libc::pollfd {
-            fd: -1,
-            events: 0,
-            revents: 0,
-        }; 2];
-        let socks = [self.v4.as_ref(), self.v6.as_ref()];
-        for (fd, sock) in fds.iter_mut().zip(socks) {
-            if let Some(sock) = sock {
-                fd.fd = sock.socket.as_raw_fd();
-                fd.events = libc::POLLIN;
-            }
+        let now = Instant::now();
+        if now.duration_since(self.last_cleanup) >= Duration::from_secs(1) {
+            self.last_cleanup = now;
+            self.close_idle(now);
         }
+        self.fds.clear();
+        self.fds.extend(self.socks.iter().map(|sock| libc::pollfd {
+            fd: sock.socket.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }));
         let ts = libc::timespec {
             tv_sec: timeout.as_secs() as _,
             tv_nsec: timeout.subsec_nanos() as _,
         };
-        // SAFETY: `fds` has two valid entries. ppoll ignores an entry with a negative fd.
-        let ready = unsafe { libc::ppoll(fds.as_mut_ptr(), 2, &ts, ptr::null()) };
+        // SAFETY: `fds` has one valid entry for each socket, and the length is its length.
+        let ready = unsafe {
+            libc::ppoll(
+                self.fds.as_mut_ptr(),
+                self.fds.len() as libc::nfds_t,
+                &ts,
+                ptr::null(),
+            )
+        };
         if ready <= 0 {
             return;
         }
-        for (fd, sock) in fds.iter().zip(socks) {
-            let Some(sock) = sock else { continue };
+        for (fd, sock) in self.fds.iter().zip(&self.socks) {
             if fd.revents & libc::POLLIN != 0 {
                 Self::drain(sock, self.ident, &mut self.recv_buf, events);
             }
@@ -527,41 +647,16 @@ impl Backend for LinuxBackend {
 
     fn send(&mut self, request: &SendRequest) -> SendOutcome {
         let proto = Proto::of(&request.addr);
-        let sock = match proto {
-            Proto::V4 => self.v4.as_mut(),
-            Proto::V6 => self.v6.as_mut(),
-        };
-        let Some(sock) = sock else {
-            let cause = self
-                .info
-                .unavailable(&request.addr)
-                .unwrap_or_else(|| "No ICMP socket".into());
+        if let Some(cause) = self.info.unavailable(&request.addr) {
             return SendOutcome::Failed(cause);
-        };
-
+        }
         let fail = |err: io::Error| SendOutcome::Failed(err.to_string().into());
-        if sock.ttl != Some(request.ttl) {
-            let (level, name) = match proto {
-                Proto::V4 => (libc::IPPROTO_IP, libc::IP_TTL),
-                Proto::V6 => (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS),
-            };
-            if let Err(err) = set_int(&sock.socket, level, name, request.ttl.into()) {
-                return fail(err);
-            }
-            sock.ttl = Some(request.ttl);
-        }
-        if proto == Proto::V4 && sock.dont_fragment != Some(request.dont_fragment) {
-            let value = if request.dont_fragment {
-                libc::IP_PMTUDISC_DO
-            } else {
-                libc::IP_PMTUDISC_DONT
-            };
-            if let Err(err) = set_int(&sock.socket, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, value)
-            {
-                return fail(err);
-            }
-            sock.dont_fragment = Some(request.dont_fragment);
-        }
+        let index = match self.socket_for(proto, request.ttl, request.dont_fragment) {
+            Ok(index) => index,
+            Err(err) => return fail(err),
+        };
+        let sock = &mut self.socks[index];
+        sock.last_send = Instant::now();
 
         // On a datagram socket the kernel replaces the identifier with the local port.
         let ident = if sock.mode == SocketMode::Raw {
@@ -583,6 +678,10 @@ impl Backend for LinuxBackend {
         match sock.socket.send_to(&self.send_buf, &dest) {
             Ok(_) => SendOutcome::Sent { sent_ns },
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => SendOutcome::Again,
+            // The kernel knows a smaller path MTU for the destination from an earlier error.
+            Err(err) if err.raw_os_error() == Some(libc::EMSGSIZE) && request.dont_fragment => {
+                SendOutcome::Failed("Frag needed and DF set (local)".into())
+            }
             Err(err) => fail(err),
         }
     }
@@ -692,6 +791,16 @@ mod tests {
     }
 
     fn ping(backend: &mut LinuxBackend, addr: &str, payload_len: u16) -> Option<BackendEvent> {
+        ping_with(backend, addr, payload_len, 64, false)
+    }
+
+    fn ping_with(
+        backend: &mut LinuxBackend,
+        addr: &str,
+        payload_len: u16,
+        ttl: u8,
+        dont_fragment: bool,
+    ) -> Option<BackendEvent> {
         let token = Token {
             nonce: 0xDEAD_BEEF,
             host: HostId(5),
@@ -703,8 +812,8 @@ mod tests {
             seq: 77,
             token,
             payload_len,
-            ttl: 64,
-            dont_fragment: false,
+            ttl,
+            dont_fragment,
         };
         let SendOutcome::Sent { sent_ns } = backend.send(&request) else {
             panic!("send to {addr} failed");
@@ -986,8 +1095,10 @@ mod tests {
             socket: Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap(),
             proto: Proto::V4,
             mode: SocketMode::Raw,
-            ttl: None,
-            dont_fragment: None,
+            ttl: 64,
+            dont_fragment: false,
+            base: true,
+            last_send: Instant::now(),
         };
         let ident = 0x5054;
         // Outer IPv4 header from the router 192.0.2.254, then ICMP type 11, then the original
@@ -1042,28 +1153,62 @@ mod tests {
     }
 
     #[test]
-    fn ttl_of_the_request_changes_the_socket_option() {
+    fn ttl_and_df_groups_open_and_close_sockets() {
         let Some(mut backend) = backend() else { return };
-        if backend.info().v4.is_none() {
+        if backend.info().v4 != Some(SocketMode::Datagram) {
+            eprintln!("SKIPPED: no IPv4 datagram socket");
             return;
         }
-        ping(&mut backend, "127.0.0.1", 32).expect("no reply");
-        assert_eq!(backend.v4.as_ref().unwrap().ttl, Some(64));
-        let request = SendRequest {
-            addr: "127.0.0.1".parse().unwrap(),
-            seq: 1,
-            token: Token {
-                nonce: 0,
-                host: HostId(0),
-                epoch: 0,
-                sent_ns: 0,
-            },
-            payload_len: 32,
-            ttl: 3,
-            dont_fragment: true,
-        };
-        assert!(matches!(backend.send(&request), SendOutcome::Sent { .. }));
-        let sock = backend.v4.as_ref().unwrap();
-        assert_eq!((sock.ttl, sock.dont_fragment), (Some(3), Some(true)));
+        let start = backend.socket_count();
+        ping_with(&mut backend, "127.0.0.1", 32, 64, false).expect("no reply");
+        assert_eq!(
+            backend.socket_count(),
+            start,
+            "TTL 64 without DF uses the first socket"
+        );
+
+        // A host with TTL 3 and DF gets a socket of its own. The reply comes on it.
+        ping_with(&mut backend, "127.0.0.1", 32, 3, true).expect("no reply with TTL 3");
+        assert_eq!(backend.socket_count(), start + 1);
+        let group = backend
+            .socks
+            .iter()
+            .find(|s| !s.base)
+            .expect("the group socket");
+        assert_eq!(
+            (group.proto, group.ttl, group.dont_fragment),
+            (Proto::V4, 3, true)
+        );
+        ping_with(&mut backend, "127.0.0.2", 32, 3, true).expect("no reply");
+        assert_eq!(
+            backend.socket_count(),
+            start + 1,
+            "the same group uses the same socket"
+        );
+
+        // A host that changes its TTL leaves the group socket without sends. It closes.
+        backend.close_idle(Instant::now() + Duration::from_secs(59));
+        assert_eq!(backend.socket_count(), start + 1);
+        backend.close_idle(Instant::now() + IDLE_CLOSE);
+        assert_eq!(
+            backend.socket_count(),
+            start,
+            "the first socket of each family stays"
+        );
+        ping_with(&mut backend, "127.0.0.1", 32, 64, false).expect("no reply after the close");
+    }
+
+    #[test]
+    fn ipv6_ignores_the_df_flag_for_the_groups() {
+        let Some(mut backend) = backend() else { return };
+        if backend.info().v6 != Some(SocketMode::Datagram) {
+            eprintln!("SKIPPED: no IPv6 datagram socket");
+            return;
+        }
+        let start = backend.socket_count();
+        ping_with(&mut backend, "::1", 32, 64, true).expect("no reply");
+        assert_eq!(backend.socket_count(), start, "DF is IPv4 only");
+        ping_with(&mut backend, "::1", 32, 5, false).expect("no reply with hop limit 5");
+        assert_eq!(backend.socket_count(), start + 1);
     }
 }

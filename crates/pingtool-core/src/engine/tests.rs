@@ -708,8 +708,9 @@ fn icmp_error_is_a_lost_probe_with_the_reason() {
 #[test]
 fn hostname_resolves_and_gets_probes() {
     let mut rig = rig(&[NAME]);
-    assert_eq!(rig.row(0).addr, None);
-    assert_eq!(rig.row(0).state, State::Pending);
+    // A hostname has no address before the lookup, so the engine sends nothing.
+    assert_eq!(rig.core.hosts[&HostId(1)].resolve, Resolve::Pending);
+    assert!(rig.sent().is_empty());
     let snapshot = rig.settle(|s| s.rows[0].addr.is_some());
     assert_eq!(snapshot.rows[0].addr, Some(A.parse().unwrap()));
     // The first probe goes out when the address arrives, not one interval later.
