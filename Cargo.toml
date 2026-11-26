@@ -59,3 +59,8 @@ strip = true
 # before a crate uses it.
 [workspace.lints.cargo]
 unused_workspace_dependencies = "allow"
+
+# Debug builds of the dependencies have no debug information. This makes the
+# target directory much smaller.
+[profile.dev.package."*"]
+debug = false
