@@ -15,6 +15,7 @@ jobs:
   check:
     name: fmt, clippy, tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -37,6 +38,7 @@ jobs:
   build:
     name: build ${{ matrix.package }} ${{ matrix.target }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +57,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      # A download of zig can stop without an error. The time limit makes the step fail.
       - uses: mlugg/setup-zig@v2
+        timeout-minutes: 5
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
