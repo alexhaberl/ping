@@ -1145,7 +1145,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
     }
 
     fn publish(&mut self, now: Instant, wall_ms: u64) {
-        self.next_publish = now + Duration::from_millis(self.settings.ui.publish_ms.into());
+        self.next_publish = now + Duration::from_millis(self.settings.ui.publish_ms().into());
         self.resolve_due(now);
 
         for host in self.hosts.values_mut() {

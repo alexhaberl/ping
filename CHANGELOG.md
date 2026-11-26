@@ -9,6 +9,8 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 - All dialogs have the same frame: a header with an icon, the title, and a close button (×), a body that scrolls, and a footer that stays visible. The primary button has the accent color.
 - Esc, the close button, and a click outside close a dialog. A dialog with unsaved changes asks first: **Discard**, **Keep editing**, or **Save**. **Cancel** discards the changes.
+- The update rate of the window is a choice in Settings > Advanced: Auto, 1 Hz, 2 Hz, or 4 Hz (`ui.update_rate`). Auto is 1 Hz in a farglass session (`XDG_SESSION_DESKTOP=farglass` or `XDG_SESSION_TYPE=web`), else 4 Hz. Each redraw costs the farglass host a compare of the whole window. `ui.update_rate` replaces `ui.publish_ms`. An old `ui.publish_ms` in settings.toml is ignored.
+- The highlight of a state change redraws at the update rate, not at 4 Hz.
 - The settings dialog has five sections. Each number shows its unit after the field, and each label has a description. **Restore defaults** is new. **Apply and save** is available only after a change.
 
 ## [0.2.0] - 2026-11-26

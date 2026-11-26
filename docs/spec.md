@@ -197,7 +197,7 @@ Global settings in `settings.toml`:
 | `resolve.retry_s` | 30 | Retry interval after a failed resolve |
 | `resolve.reverse` | true | Get reverse names for the name column |
 | `resolve.unresolved_counts_as_lost` | false | Count a failed resolve as a lost probe |
-| `ui.publish_ms` | 250 | Snapshot interval |
+| `ui.update_rate` | auto | Snapshots and redraws each second: `auto`, `1`, `2`, or `4`. `auto` is 1 in a farglass session (`XDG_SESSION_DESKTOP=farglass` or `XDG_SESSION_TYPE=web`), else 4. The snapshot interval `publish_ms` is 1000 divided by the rate. Replaces `ui.publish_ms` of 0.2.0, which is ignored. |
 | `ui.columns` | see 7.3 | Visible columns and their order |
 | `ui.column_widths` | empty | Column widths in points that the user set, by column key |
 | `ui.zoom` | 1.0 | GUI zoom factor |
@@ -440,7 +440,7 @@ An event is a state change or an address change:
 Hysteresis: a `DOWN` host leaves `DOWN` after `up_after` consecutive replies.
 
 The GUI adds one more check.
-If the snapshot is older than `4 * publish_ms`, the GUI shows a banner "Engine not updating - data age *n* s".
+If the snapshot is older than 4 snapshot intervals (`4 * publish_ms`), the GUI shows a banner "Engine not updating - data age *n* s".
 It then draws all rows with the `STALE` style.
 
 ### 5.2 Reason text
@@ -660,7 +660,7 @@ All modal dialogs use one component (`dialog.rs`, ADR-013):
 - Add hosts: a multi-line text field, one target per line, and the fields of `HostConfig` with the defaults.
   It shows the count of targets after expansion before the user clicks **Add**.
 - Edit hosts: the fields of `HostPatch`. A field that differs between the selected hosts shows "(mixed)" and stays unchanged unless the user edits it.
-- Settings: the keys of section 3.4, in five sections: Probe defaults, State detection, DNS resolution, Appearance, and Advanced (snapshot interval and the events file).
+- Settings: the keys of section 3.4, in five sections: Probe defaults, State detection, DNS resolution, Appearance, and Advanced (update rate and the events file).
   Each label has a description as hover text. With View > Debug, the hover text also names the key.
   **Restore defaults** sets the shown values to the defaults. The columns, their widths, and the pin stay.
   **Apply and save** is disabled until a value differs from the opened settings and all values are valid.
@@ -858,7 +858,7 @@ Measure with `pingtool-cli bench` and with the GUI debug overlay, on loopback, i
 | Engine CPU at 2000 hosts | Under 5 % of one core |
 | GUI frame time with 2000 rows, sorted by RTT | Under 8 ms on a laptop CPU from 2020 or later |
 | Memory at 2000 hosts | Under 100 MB RSS |
-| Data age in the GUI | Under 2 x `publish_ms` |
+| Data age in the GUI | Under 2 snapshot intervals |
 
 ## 11. Milestones
 

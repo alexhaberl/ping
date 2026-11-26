@@ -268,7 +268,7 @@ pub struct App {
     start_error: Option<StartError>,
     exe: String,
     settings: Settings,
-    /// The newest snapshot. The engine replaces it at most each `ui.publish_ms`.
+    /// The newest snapshot. The engine replaces it at most each `ui.publish_ms()`.
     snapshot: Arc<Snapshot>,
     event_filter: crate::eventlog::EventFilter,
     /// The event panel is open. It starts collapsed.
@@ -434,9 +434,9 @@ impl App {
         }
     }
 
-    /// Returns the time after which the data is too old: `4 * ui.publish_ms`.
+    /// Returns the time after which the data is too old: 4 times the snapshot interval.
     fn stale_limit(&self) -> Duration {
-        Duration::from_millis(u64::from(self.settings.ui.publish_ms) * 4)
+        Duration::from_millis(u64::from(self.settings.ui.publish_ms()) * 4)
     }
 
     /// Returns the age of the data that the GUI shows.
@@ -483,6 +483,7 @@ impl App {
             || self.settings_dialog.open
             || self.file_picker.open);
         self.table.spark_scale_ms = self.settings.ui.spark_scale_ms;
+        self.table.update_ms = self.settings.ui.publish_ms();
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             self.focus_filter = true;
         }
@@ -1585,7 +1586,7 @@ mod tests {
     fn app_with_engine() -> App {
         let mut settings = Settings::default();
         settings.resolve.reverse = false;
-        settings.ui.publish_ms = 50;
+        settings.ui.publish_ms_override = Some(50);
         let engine = Engine::start_with(
             FakeBackend::for_thread(),
             SystemClock,
@@ -1833,7 +1834,10 @@ mod tests {
 
         let loaded = pingtool_core::config::load_settings(&paths.settings()).unwrap();
         assert_eq!(loaded.state.down_after, 1);
-        assert_eq!(loaded, app.settings);
+        // The fast test interval is not part of the file.
+        let mut expected = app.settings.clone();
+        expected.ui.publish_ms_override = None;
+        assert_eq!(loaded, expected);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

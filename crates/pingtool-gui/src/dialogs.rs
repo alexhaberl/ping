@@ -1,7 +1,7 @@
 //! Dialogs: add hosts, edit hosts, settings, privilege error.
 
 use egui::{DragValue, RichText, Ui};
-use pingtool_core::model::{Density, ResolveMode, ThemeMode};
+use pingtool_core::model::{self, Density, ResolveMode, ThemeMode, UpdateRate};
 use pingtool_core::model::{HostDefaults, INTERVAL_MS, PAYLOAD_LEN_MAX, TIMEOUT_MS, TTL_MIN};
 use pingtool_core::{Family, HostConfigWithoutId, Settings, StartError, hostfile};
 
@@ -812,6 +812,35 @@ impl EditDialog {
     }
 }
 
+/// Returns the text of `rate` for the settings dialog.
+pub fn update_rate_text(rate: UpdateRate) -> String {
+    match rate {
+        UpdateRate::Auto => {
+            let hz = 1000 / UpdateRate::Auto.interval_ms(model::remote_session());
+            let why = if model::remote_session() {
+                "farglass"
+            } else {
+                "local"
+            };
+            format!("Auto ({hz} Hz, {why})")
+        }
+        UpdateRate::Hz1 => "1 Hz".to_owned(),
+        UpdateRate::Hz2 => "2 Hz".to_owned(),
+        UpdateRate::Hz4 => "4 Hz".to_owned(),
+    }
+}
+
+/// Draws the choice of the update rate.
+fn update_rate_combo(ui: &mut Ui, value: &mut UpdateRate) {
+    egui::ComboBox::from_id_salt("settings_update_rate")
+        .selected_text(update_rate_text(*value))
+        .show_ui(ui, |ui| {
+            for rate in UpdateRate::ALL {
+                ui.selectable_value(value, rate, update_rate_text(rate));
+            }
+        });
+}
+
 /// The theme choices of the settings dialog.
 const THEMES: [(ThemeMode, &str); 3] = [
     (ThemeMode::System, "System"),
@@ -865,7 +894,7 @@ const fn field(
 }
 
 /// The numbers of the settings dialog, in the order of the dialog.
-const NUMBER_KEYS: [NumberField; 14] = [
+const NUMBER_KEYS: [NumberField; 13] = [
     field(
         "defaults.interval_ms",
         "Interval",
@@ -944,12 +973,6 @@ const NUMBER_KEYS: [NumberField; 14] = [
         "ms",
         "Round-trip time at the full bar height in Last 30. 0 gives each host its own scale.",
     ),
-    field(
-        "ui.publish_ms",
-        "Snapshot interval",
-        "ms",
-        "Time between two updates of the table. A shorter interval uses more CPU.",
-    ),
 ];
 
 /// The sections of the settings dialog, in this order.
@@ -974,7 +997,6 @@ fn number_text(settings: &Settings, key: &str) -> String {
         "state.loss_window" => settings.state.loss_window.to_string(),
         "resolve.refresh_s" => settings.resolve.refresh_s.to_string(),
         "resolve.retry_s" => settings.resolve.retry_s.to_string(),
-        "ui.publish_ms" => settings.ui.publish_ms.to_string(),
         "ui.zoom" => settings.ui.zoom.to_string(),
         "ui.spark_scale_ms" => settings.ui.spark_scale_ms.to_string(),
         _ => String::new(),
@@ -1004,7 +1026,6 @@ fn set_number(settings: &mut Settings, key: &str, label: &str, text: &str) -> Re
         "state.loss_window" => settings.state.loss_window = int(text)?,
         "resolve.refresh_s" => settings.resolve.refresh_s = int(text)?,
         "resolve.retry_s" => settings.resolve.retry_s = int(text)?,
-        "ui.publish_ms" => settings.ui.publish_ms = int(text)?,
         "ui.zoom" => settings.ui.zoom = float(text)?,
         "ui.spark_scale_ms" => settings.ui.spark_scale_ms = int(text)?,
         _ => {}
@@ -1042,7 +1063,7 @@ impl SettingsDialog {
         ui.density = defaults.ui.density;
         ui.zoom = defaults.ui.zoom;
         ui.spark_scale_ms = defaults.ui.spark_scale_ms;
-        ui.publish_ms = defaults.ui.publish_ms;
+        ui.update_rate = defaults.ui.update_rate;
         self.load_numbers();
     }
 
@@ -1239,7 +1260,14 @@ impl SettingsDialog {
         });
         dialog::section(ui, SECTIONS[4], false);
         dialog::form(ui, "settings_advanced", |ui| {
-            self.number_row(ui, "ui.publish_ms", debug);
+            dialog::label(
+                ui,
+                "Update rate",
+                "Table updates and redraws each second. Auto is 1 per second in a farglass session, else 4. A lower rate uses less CPU, also on a remote desktop host.",
+                key("ui.update_rate"),
+            );
+            update_rate_combo(ui, &mut self.base.ui.update_rate);
+            ui.end_row();
             dialog::label(
                 ui,
                 "Events file",

@@ -13,7 +13,7 @@ pub const SPARK_LEN: usize = 30;
 
 /// All data that a front end shows, at one point in time.
 ///
-/// The engine publishes a new snapshot at each `ui.publish_ms`, and only if something changed.
+/// The engine publishes a new snapshot at each `ui.publish_ms()`, from `ui.update_rate`, and only if something changed.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     /// Number of the snapshot. It increments at each publish.

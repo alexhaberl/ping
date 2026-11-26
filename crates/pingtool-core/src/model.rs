@@ -294,7 +294,9 @@ impl Settings {
         check_range("state.loss_window", self.state.loss_window, 1, 600)?;
         check_range("resolve.refresh_s", self.resolve.refresh_s, 1, 86_400)?;
         check_range("resolve.retry_s", self.resolve.retry_s, 1, 86_400)?;
-        check_range("ui.publish_ms", self.ui.publish_ms, 50, 5000)?;
+        if let Some(ms) = self.ui.publish_ms_override {
+            check_range("ui.publish_ms_override", ms, 10, 5000)?;
+        }
         check_range("ui.zoom", self.ui.zoom, 0.5, 3.0)?;
         check_range("ui.spark_scale_ms", self.ui.spark_scale_ms, 0, 60_000)
     }
@@ -397,8 +399,12 @@ impl Default for ResolveSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
-    /// Time between two snapshots in milliseconds.
-    pub publish_ms: u32,
+    /// Number of snapshots and redraws each second. Auto selects it from the session.
+    pub update_rate: UpdateRate,
+    /// A fixed time between two snapshots in milliseconds, instead of `update_rate`. Not in
+    /// settings.toml: only for tests that need fast snapshots.
+    #[serde(skip)]
+    pub publish_ms_override: Option<u32>,
     /// Keys of the visible table columns, in their order.
     pub columns: Vec<String>,
     /// Widths in points that the user gave to columns, by column key.
@@ -414,6 +420,64 @@ pub struct UiSettings {
     pub spark_scale_ms: u32,
     /// Keep the detail panel open when no host is selected.
     pub detail_pinned: bool,
+}
+
+impl UiSettings {
+    /// Returns the time between two snapshots in milliseconds.
+    pub fn publish_ms(&self) -> u32 {
+        self.publish_ms_override
+            .unwrap_or_else(|| self.update_rate.interval_ms(remote_session()))
+    }
+}
+
+/// The number of snapshots, and thus of GUI redraws, each second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateRate {
+    /// 1 per second in a remote desktop session (see [`remote_session`]), else 4.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    /// 1 per second.
+    #[serde(rename = "1")]
+    Hz1,
+    /// 2 per second.
+    #[serde(rename = "2")]
+    Hz2,
+    /// 4 per second.
+    #[serde(rename = "4")]
+    Hz4,
+}
+
+impl UpdateRate {
+    /// All rates, in the order of the settings dialog.
+    pub const ALL: [UpdateRate; 4] = [Self::Auto, Self::Hz1, Self::Hz2, Self::Hz4];
+
+    /// Returns the time between two snapshots in milliseconds. `remote` is true in a remote
+    /// desktop session, where each redraw costs the host much.
+    pub fn interval_ms(self, remote: bool) -> u32 {
+        match self {
+            Self::Auto if remote => 1000,
+            Self::Auto | Self::Hz4 => 250,
+            Self::Hz1 => 1000,
+            Self::Hz2 => 500,
+        }
+    }
+}
+
+/// Reports whether the process runs in a farglass session: `XDG_SESSION_DESKTOP` is
+/// `farglass`, or `XDG_SESSION_TYPE` is `web`. farglass sends the window to a web browser
+/// and must compare the whole window after each redraw. The result is read one time.
+pub fn remote_session() -> bool {
+    static REMOTE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REMOTE.get_or_init(|| {
+        let var = |name| std::env::var(name).unwrap_or_default();
+        is_remote(&var("XDG_SESSION_DESKTOP"), &var("XDG_SESSION_TYPE"))
+    })
+}
+
+/// Reports whether the session variables name a farglass session.
+fn is_remote(desktop: &str, session_type: &str) -> bool {
+    desktop.eq_ignore_ascii_case("farglass") || session_type.eq_ignore_ascii_case("web")
 }
 
 /// The color theme of the GUI.
@@ -461,7 +525,8 @@ pub const DEFAULT_COLUMNS: [&str; 12] = [
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
-            publish_ms: 250,
+            update_rate: UpdateRate::Auto,
+            publish_ms_override: None,
             columns: DEFAULT_COLUMNS.iter().map(|c| (*c).to_owned()).collect(),
             column_widths: std::collections::BTreeMap::new(),
             zoom: 1.0,
@@ -632,7 +697,7 @@ mod tests {
         assert_eq!(s.resolve.mode, ResolveMode::Once);
         assert_eq!((s.resolve.refresh_s, s.resolve.retry_s), (300, 30));
         assert!(s.resolve.reverse && !s.resolve.unresolved_counts_as_lost);
-        assert_eq!(s.ui.publish_ms, 250);
+        assert_eq!(s.ui.update_rate, UpdateRate::Auto);
         assert_eq!(s.ui.zoom, 1.0);
         assert!(s.log.csv);
         assert_eq!(s.validate(), Ok(()));
@@ -668,5 +733,22 @@ mod tests {
             err.to_string(),
             "state.loss_warn_pct was 101. It must be from 0 to 100."
         );
+    }
+
+    #[test]
+    fn update_rate_auto_is_1_hz_in_farglass() {
+        assert!(is_remote("farglass", ""));
+        assert!(is_remote("", "web"));
+        assert!(!is_remote("GNOME", "wayland"));
+        assert_eq!(UpdateRate::Auto.interval_ms(true), 1000);
+        assert_eq!(UpdateRate::Auto.interval_ms(false), 250);
+        assert_eq!(UpdateRate::Hz1.interval_ms(false), 1000);
+        assert_eq!(UpdateRate::Hz2.interval_ms(true), 500);
+        assert_eq!(UpdateRate::Hz4.interval_ms(true), 250);
+        let ui: UiSettings = toml::from_str("update_rate = \"2\"").unwrap();
+        assert_eq!(ui.update_rate, UpdateRate::Hz2);
+        // A file of version 0.2.0 with publish_ms still loads.
+        let ui: UiSettings = toml::from_str("publish_ms = 1000").unwrap();
+        assert_eq!(ui.update_rate, UpdateRate::Auto);
     }
 }

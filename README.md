@@ -202,7 +202,7 @@ A key that is missing in the file has its default value.
 | `resolve.retry_s` | 30 | Time until the next lookup after a failed lookup, in seconds |
 | `resolve.reverse` | true | Look up the names of the addresses for the column "Name" |
 | `resolve.unresolved_counts_as_lost` | false | Count a failed lookup as a lost probe at each interval |
-| `ui.publish_ms` | 250 | Update interval of the window, 50 to 5000 |
+| `ui.update_rate` | auto | Table updates and redraws each second: `auto`, `1`, `2`, or `4`. `auto` is 1 in a farglass session, else 4 |
 | `ui.columns` | see below | Visible columns, in their order |
 | `ui.column_widths` | empty | Column widths in points that you set, by column key. "Fit column" in the header menu removes a width |
 | `ui.zoom` | 1.0 | Zoom of the window, 0.5 to 3.0 |

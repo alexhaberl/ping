@@ -848,6 +848,9 @@ pub struct Table {
     pub keys_enabled: bool,
     /// Fixed top of the sparkline scale in milliseconds. 0 gives each host its own scale.
     pub spark_scale_ms: u32,
+    /// Time between two snapshots in milliseconds. The highlight of a state change redraws
+    /// at this rate, not faster.
+    pub update_ms: u32,
     /// Widths that the user set, by column key. A column without an entry gets its fit.
     pub widths: BTreeMap<String, f32>,
     /// The fitted start widths of `columns`, and the columns and the host count they are for.
@@ -889,6 +892,7 @@ impl Table {
             density: pingtool_core::model::Density::Normal,
             keys_enabled: true,
             spark_scale_ms: 0,
+            update_ms: 250,
             widths: BTreeMap::new(),
             fit: Fit::default(),
             generation: 0,
@@ -953,9 +957,9 @@ impl Table {
         self.changed_at
             .retain(|_, at| instant.duration_since(*at) < semantics::TRANSITION);
         if !self.changed_at.is_empty() {
-            // The highlight fades in steps of 4 frames per second, only while it shows.
+            // The highlight fades at the update rate, only while it shows.
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(250));
+                .request_repaint_after(std::time::Duration::from_millis(self.update_ms.into()));
         }
 
         let text_height = ui.text_style_height(&egui::TextStyle::Body);
