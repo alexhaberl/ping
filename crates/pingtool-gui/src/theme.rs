@@ -99,6 +99,8 @@ pub const WIDTH_ADD: f32 = 300.0;
 pub const WIDTH_FILTER: f32 = 260.0;
 /// Width of the detail panel at the start.
 pub const WIDTH_DETAIL: f32 = 320.0;
+/// Height of the open event panel at the start.
+pub const HEIGHT_EVENTS: f32 = 160.0;
 /// Smallest width of the detail panel.
 pub const WIDTH_DETAIL_MIN: f32 = 240.0;
 /// Opacity factor of an item without value, for example a summary item with count 0.

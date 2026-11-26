@@ -528,7 +528,7 @@ Rules:
 - Each button of the top panel has a tooltip.
 - Center: the host table.
 - Right panel: detail of the selected host, 320 points wide at the start, resizable. It shows only when a host is selected, or when the user pinned it (`ui.detail_pinned`).
-- Bottom panel: event log, collapsible and resizable.
+- Bottom panel: event log. It starts collapsed: one line with the count and the last alarm. Open, it is resizable.
 - Status bar: backend mode, host count, send rate, data age, diagnostic counters.
 
 ### 7.2 Summary bar

@@ -257,6 +257,8 @@ pub struct App {
     /// The newest snapshot. The engine replaces it at most each `ui.publish_ms`.
     snapshot: Arc<Snapshot>,
     event_filter: crate::eventlog::EventFilter,
+    /// The event panel is open. It starts collapsed.
+    events_open: bool,
     show_events: bool,
     show_debug: bool,
     debug: Debug,
@@ -366,6 +368,7 @@ impl App {
             settings,
             snapshot: Arc::new(Snapshot::empty()),
             event_filter: crate::eventlog::EventFilter::default(),
+            events_open: false,
             show_events: true,
             show_debug: false,
             debug: Debug::default(),
@@ -1332,18 +1335,25 @@ impl App {
         });
     }
 
+    /// The event panel. It starts collapsed. Collapsed, it is one line high and cannot be
+    /// resized. Open, it is resizable and keeps its height.
     fn events_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::bottom("events")
-            .resizable(true)
-            .default_size(140.0)
-            .show(ui, |ui| {
-                crate::eventlog::show(
-                    ui,
-                    &self.snapshot.events,
-                    &mut self.event_filter,
-                    &self.table.selection.ids,
-                )
-            });
+        let panel = if self.events_open {
+            egui::Panel::bottom("events")
+                .resizable(true)
+                .default_size(theme::HEIGHT_EVENTS)
+        } else {
+            egui::Panel::bottom("events_collapsed").resizable(false)
+        };
+        panel.show(ui, |ui| {
+            crate::eventlog::show(
+                ui,
+                &self.snapshot.events,
+                &mut self.event_filter,
+                &self.table.selection.ids,
+                &mut self.events_open,
+            )
+        });
     }
 
     fn debug_window(&mut self, ui: &mut Ui) {

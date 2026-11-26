@@ -77,7 +77,7 @@ The window has these parts, from the top:
 4. The summary bar: the number of hosts in each state. Click a state to show only the hosts in that state. Click it again to show all hosts.
 5. The filter field: text that the target, the label, the IP, or the reverse name must contain. The × in the field clears it. **Freeze order** keeps the order of the rows until you click it again. The counts of shown and selected hosts are at the right.
 6. The host table, with the detail panel at the right. The detail panel shows only when a host is selected. **Pin** in the panel, or **View > Keep the detail panel open**, keeps it open. **Close** clears the selection.
-7. The event panel: the newest state changes first. Its title shows the count and the last change to `DOWN`, `UNRESOLVED`, or `STALE`, also when the panel is collapsed. Filter by the selected hosts or by the new state. **Copy** copies the shown events as tab-separated text.
+7. The event panel: the newest state changes first. It starts collapsed. Click its title to open it. Its title shows the count and the last change to `DOWN`, `UNRESOLVED`, or `STALE`, also when the panel is collapsed. Filter by the selected hosts or by the new state. **Copy** copies the shown events as tab-separated text.
 8. The status bar: socket type, number of hosts, probes for each second, data age, and diagnostic counters.
 
 To work with hosts:

@@ -86,11 +86,18 @@ pub fn tsv<'a>(events: impl Iterator<Item = &'a Event>) -> String {
 }
 
 /// Draws the event panel content: a header that the user can collapse, the filters, and the
-/// events. `selected` is the selection of the table.
-pub fn show(ui: &mut Ui, events: &[Event], filter: &mut EventFilter, selected: &HashSet<HostId>) {
-    egui::CollapsingHeader::new(title(events))
+/// events. `selected` is the selection of the table. `open` is false when the panel is
+/// collapsed. A click on the header changes it.
+pub fn show(
+    ui: &mut Ui,
+    events: &[Event],
+    filter: &mut EventFilter,
+    selected: &HashSet<HostId>,
+    open: &mut bool,
+) {
+    let response = egui::CollapsingHeader::new(title(events))
         .id_salt("events")
-        .default_open(true)
+        .open(Some(*open))
         .show(ui, |ui| {
             // Newest first. At most `EVENTS_MAX` events, so the list is short.
             let shown: Vec<&Event> = events
@@ -139,6 +146,9 @@ pub fn show(ui: &mut Ui, events: &[Event], filter: &mut EventFilter, selected: &
                     }
                 });
         });
+    if response.header_response.clicked() {
+        *open = !*open;
+    }
 }
 
 /// Draws the column names.
@@ -229,7 +239,7 @@ mod tests {
     fn render(events: &[Event], filter: &mut EventFilter) -> String {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show(ui, events, filter, &HashSet::new())
+            show(ui, events, filter, &HashSet::new(), &mut true)
         });
         output.textures_delta.clear();
         format!("{:?}", output.shapes)
@@ -248,6 +258,26 @@ mod tests {
         let down = text.rfind("DOWN").unwrap();
         let paused = text.rfind("PAUSED").unwrap();
         assert!(down < paused, "the newest event is first");
+    }
+
+    #[test]
+    fn a_collapsed_panel_shows_only_its_title() {
+        let events = vec![event(1, 1, State::Down, Some("no reply"))];
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show(
+                ui,
+                &events,
+                &mut EventFilter::default(),
+                &HashSet::new(),
+                &mut false,
+            )
+        });
+        output.textures_delta.clear();
+        let text = format!("{:?}", output.shapes);
+        assert!(text.contains("last alarm"));
+        assert!(!text.contains("Selected hosts only"));
+        assert!(!text.contains("no reply"));
     }
 
     #[test]
