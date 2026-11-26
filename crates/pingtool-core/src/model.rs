@@ -412,6 +412,8 @@ pub struct UiSettings {
     /// Top of the RTT scale of the "Last 30" column in milliseconds, the same for all
     /// hosts. 0 gives each host its own scale.
     pub spark_scale_ms: u32,
+    /// Keep the detail panel open when no host is selected.
+    pub detail_pinned: bool,
 }
 
 /// The color theme of the GUI.
@@ -466,6 +468,7 @@ impl Default for UiSettings {
             theme: ThemeMode::System,
             density: Density::Normal,
             spark_scale_ms: 0,
+            detail_pinned: false,
         }
     }
 }

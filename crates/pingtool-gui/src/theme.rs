@@ -93,6 +93,10 @@ pub const GAP_ROWS: f32 = 2.0;
 pub const WIDTH_ADD: f32 = 300.0;
 /// Width of the filter field.
 pub const WIDTH_FILTER: f32 = 260.0;
+/// Width of the detail panel at the start.
+pub const WIDTH_DETAIL: f32 = 320.0;
+/// Smallest width of the detail panel.
+pub const WIDTH_DETAIL_MIN: f32 = 240.0;
 /// Opacity factor of an item without value, for example a summary item with count 0.
 pub const DIM: f32 = 0.35;
 

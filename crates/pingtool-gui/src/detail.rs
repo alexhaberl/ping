@@ -5,10 +5,11 @@ use std::time::SystemTime;
 use egui::{RichText, Ui};
 use egui_plot::{HoverPosition, Line, MarkerShape, Plot, Points};
 use pingtool_core::model::StateSettings;
-use pingtool_core::{DetailSnapshot, HostId, RowSnapshot, Snapshot, State, format};
+use pingtool_core::{DetailSnapshot, Event, HostId, RowSnapshot, Snapshot, State, format};
 
 use crate::dialogs::family_text;
 use crate::semantics;
+use crate::table::RowAction;
 
 /// The data of the RTT plot.
 #[derive(Debug, Default, PartialEq)]
@@ -69,9 +70,24 @@ fn rtt(us: Option<u32>) -> String {
     text
 }
 
+/// What the user clicked in the detail panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailAction {
+    /// Close the panel: clear the selection and do not keep the panel open.
+    Close,
+    /// Keep the panel open without a selection, or not.
+    Pin(bool),
+    /// Do an action for the host of the panel only.
+    Act(HostId, RowAction),
+}
+
+/// Number of state changes of the host that the panel shows.
+const RECENT: usize = 10;
+
 /// Draws the detail panel for the first selected host.
 ///
 /// `selected_count` is the number of selected hosts. `stale` is true if the data is old.
+/// `pinned` is true if the panel stays open without a selection.
 pub fn show(
     ui: &mut Ui,
     snapshot: &Snapshot,
@@ -79,26 +95,120 @@ pub fn show(
     selected_count: usize,
     thresholds: &StateSettings,
     stale: bool,
-) {
+    pinned: bool,
+) -> Option<DetailAction> {
+    let mut action = title_bar(ui, pinned);
     let Some(id) = selected else {
-        ui.heading("Detail");
         ui.label("No host selected. Click a row in the table.");
-        return;
+        return action;
     };
     let Some(host) = snapshot.rows.iter().find(|row| row.id == id) else {
-        ui.heading("Detail");
         ui.label("The selected host was removed.");
-        return;
+        return action;
     };
     let now = SystemTime::now();
     egui::ScrollArea::vertical().show(ui, |ui| {
         header(ui, host, selected_count, thresholds, stale, now);
+        if let Some(chosen) = actions(ui, host) {
+            action = Some(DetailAction::Act(id, chosen));
+        }
         ui.separator();
         values(ui, host);
         ui.separator();
         let detail = snapshot.detail.as_ref().filter(|d| d.id == id);
         plot(ui, detail, now, stale);
+        ui.separator();
+        recent(ui, &snapshot.events, id);
     });
+    action
+}
+
+/// Draws the title, the pin button, and the close button.
+fn title_bar(ui: &mut Ui, pinned: bool) -> Option<DetailAction> {
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.heading("Detail");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .button("Close")
+                .on_hover_text("Clear the selection and close the panel.")
+                .clicked()
+            {
+                action = Some(DetailAction::Close);
+            }
+            if ui
+                .add(egui::Button::new("Pin").selected(pinned))
+                .on_hover_text("Keep the panel open when no host is selected.")
+                .clicked()
+            {
+                action = Some(DetailAction::Pin(!pinned));
+            }
+        });
+    });
+    action
+}
+
+/// Draws the buttons for the host of the panel. Each tooltip names the host.
+fn actions(ui: &mut Ui, host: &RowSnapshot) -> Option<RowAction> {
+    let mut chosen = None;
+    let target = host.target.as_ref();
+    ui.horizontal_wrapped(|ui| {
+        let mut button = |ui: &mut Ui, text: &str, tip: String, action| {
+            if ui.button(text).on_hover_text(tip).clicked() {
+                chosen = Some(action);
+            }
+        };
+        if host.state == State::Paused {
+            button(ui, "Resume", format!("Resume {target}."), RowAction::Resume);
+        } else {
+            button(ui, "Pause", format!("Pause {target}."), RowAction::Pause);
+        }
+        button(
+            ui,
+            "Reset counters",
+            format!("Set the counters of {target} to zero."),
+            RowAction::Reset,
+        );
+        button(
+            ui,
+            "Copy IP",
+            format!("Copy the address of {target}."),
+            RowAction::CopyIp,
+        );
+        button(
+            ui,
+            "Remove",
+            format!("Remove {target}. Undo is available for 10 s."),
+            RowAction::Remove,
+        );
+    });
+    chosen
+}
+
+/// Draws the newest state changes of host `id`, the newest first.
+fn recent(ui: &mut Ui, events: &[Event], id: HostId) {
+    ui.label(RichText::new("Recent state changes").strong());
+    let height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+    let mut any = false;
+    for event in events.iter().rev().filter(|e| e.id == id).take(RECENT) {
+        any = true;
+        let full = format::rfc3339_local(event.time);
+        let time = full.get(11..19).unwrap_or(&full).to_owned();
+        let response = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new(time).monospace());
+                crate::eventlog::transition(ui, event, height);
+            })
+            .response;
+        if let Some(reason) = &event.reason {
+            response.on_hover_text(format!("{full}\n{reason}"));
+        } else {
+            response.on_hover_text(full);
+        }
+    }
+    if !any {
+        ui.label(RichText::new("No state change since the start.").weak());
+    }
 }
 
 fn header(
@@ -342,6 +452,7 @@ mod tests {
                     count,
                     &StateSettings::default(),
                     stale,
+                    false,
                 );
             });
             output.textures_delta.clear();
@@ -386,6 +497,10 @@ mod tests {
             "192.0.2.1",
             "RTT of the last 2 probes",
             "1 lost probes",
+            "Pause",
+            "Remove",
+            "Recent state changes",
+            "No state change since the start.",
         ] {
             assert!(text.contains(expected), "{expected:?} is missing");
         }

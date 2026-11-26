@@ -218,7 +218,7 @@ pub struct App {
     settings: Settings,
     /// The newest snapshot. The engine replaces it at most each `ui.publish_ms`.
     snapshot: Arc<Snapshot>,
-    show_detail: bool,
+    event_filter: crate::eventlog::EventFilter,
     show_events: bool,
     show_debug: bool,
     debug: Debug,
@@ -327,7 +327,7 @@ impl App {
             exe: dialogs::current_exe(),
             settings,
             snapshot: Arc::new(Snapshot::empty()),
-            show_detail: true,
+            event_filter: crate::eventlog::EventFilter::default(),
             show_events: true,
             show_debug: false,
             debug: Debug::default(),
@@ -414,12 +414,16 @@ impl App {
         if self.show_events {
             self.events_panel(ui);
         }
-        if self.show_detail {
-            egui::Panel::right("detail")
+        // Without a selection, the panel closes and the table gets the space. The pin keeps
+        // it open.
+        let pinned = self.settings.ui.detail_pinned;
+        if pinned || !self.table.selection.ids.is_empty() {
+            let selected = self.table.selection.first(&self.table.view.ids);
+            let action = egui::Panel::right("detail")
                 .resizable(true)
-                .default_size(280.0)
+                .default_size(theme::WIDTH_DETAIL)
+                .min_size(theme::WIDTH_DETAIL_MIN)
                 .show(ui, |ui| {
-                    let selected = self.table.selection.first(&self.table.view.ids);
                     crate::detail::show(
                         ui,
                         &self.snapshot,
@@ -427,8 +431,22 @@ impl App {
                         self.table.selection.ids.len(),
                         &self.settings.state,
                         stale,
-                    );
-                });
+                        pinned,
+                    )
+                })
+                .inner;
+            match action {
+                Some(crate::detail::DetailAction::Close) => {
+                    self.table.selection.ids.clear();
+                    self.send(Command::Select(None));
+                    self.set_detail_pinned(false);
+                }
+                Some(crate::detail::DetailAction::Pin(pin)) => self.set_detail_pinned(pin),
+                Some(crate::detail::DetailAction::Act(id, action)) => {
+                    self.act_on(ui.ctx(), vec![id], action);
+                }
+                None => {}
+            }
         }
         egui::CentralPanel::default().show(ui, |ui| {
             if self.snapshot.rows.is_empty() {
@@ -562,7 +580,14 @@ impl App {
                     .on_hover_text("Ctrl+plus, Ctrl+minus, and Ctrl+0 also change the zoom.");
                     self.theme_menu(ui);
                     ui.separator();
-                    ui.checkbox(&mut self.show_detail, "Detail panel");
+                    let mut pinned = self.settings.ui.detail_pinned;
+                    if ui
+                        .checkbox(&mut pinned, "Keep the detail panel open")
+                        .on_hover_text("Without it, the panel shows only when a host is selected.")
+                        .changed()
+                    {
+                        self.set_detail_pinned(pinned);
+                    }
                     ui.checkbox(&mut self.show_events, "Event panel");
                     ui.separator();
                     ui.checkbox(&mut self.show_debug, "Debug");
@@ -1058,9 +1083,23 @@ impl App {
         });
     }
 
+    /// Keeps the detail panel open without a selection, or not, and saves the setting.
+    fn set_detail_pinned(&mut self, pinned: bool) {
+        if self.settings.ui.detail_pinned != pinned {
+            let mut settings = self.settings.clone();
+            settings.ui.detail_pinned = pinned;
+            self.apply_settings(settings);
+        }
+    }
+
     /// Does an action of the context menu for the selected hosts.
     fn act(&mut self, ctx: &egui::Context, action: RowAction) {
         let ids = self.table.selected_in_order();
+        self.act_on(ctx, ids, action);
+    }
+
+    /// Does an action for the hosts `ids`.
+    fn act_on(&mut self, ctx: &egui::Context, ids: Vec<HostId>, action: RowAction) {
         if ids.is_empty() {
             return;
         }
@@ -1217,7 +1256,14 @@ impl App {
         egui::Panel::bottom("events")
             .resizable(true)
             .default_size(140.0)
-            .show(ui, |ui| crate::eventlog::show(ui, &self.snapshot.events));
+            .show(ui, |ui| {
+                crate::eventlog::show(
+                    ui,
+                    &self.snapshot.events,
+                    &mut self.event_filter,
+                    &self.table.selection.ids,
+                )
+            });
     }
 
     fn debug_window(&mut self, ui: &mut Ui) {
@@ -1582,6 +1628,30 @@ mod tests {
         assert_eq!(loaded.ui.column_widths.get("target"), Some(&150.0));
         assert_eq!(restarted.table.widths, app.table.widths);
         assert_eq!(restarted.applied_zoom, 1.25);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_detail_pin_is_saved_and_the_panel_needs_a_selection_or_the_pin() {
+        let dir = std::env::temp_dir().join(format!("pingtool-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = pingtool_core::config::Paths::under(&dir);
+        let mut app = App::without_engine(Settings::default());
+        app.settings_file = Some(paths.settings());
+        let ctx = egui::Context::default();
+        let panel_shown = |app: &mut App| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+            output.textures_delta.clear();
+            format!("{:?}", output.shapes).contains("Detail")
+        };
+        assert!(!panel_shown(&mut app));
+        app.set_detail_pinned(true);
+        assert!(panel_shown(&mut app));
+        let loaded = pingtool_core::config::load_settings(&paths.settings()).unwrap();
+        assert!(loaded.ui.detail_pinned);
+        app.set_detail_pinned(false);
+        app.table.selection.ids.insert(HostId(1));
+        assert!(panel_shown(&mut app));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

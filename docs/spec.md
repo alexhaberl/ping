@@ -201,6 +201,7 @@ Global settings in `settings.toml`:
 | `ui.column_widths` | empty | Column widths in points that the user set, by column key |
 | `ui.zoom` | 1.0 | GUI zoom factor |
 | `ui.theme` | `system` | `system`, `light`, or `dark` |
+| `ui.detail_pinned` | false | Keep the detail panel open without a selection |
 | `ui.spark_scale_ms` | 0 | Top of the "Last 30" scale for all hosts, 0 to 60000. 0 gives each host its own scale |
 | `ui.density` | `normal` | Row height: `compact` 20, `normal` 23, `comfortable` 27 points |
 | `log.csv` | true | Write state-change events to a CSV file |
@@ -526,8 +527,8 @@ Rules:
   3. The filter field with a magnifier and a clear button (×) in the field, the toggle button Freeze order, and at the right end the counts of shown and selected hosts.
 - Each button of the top panel has a tooltip.
 - Center: the host table.
-- Right panel: detail of the selected host. The user can hide it.
-- Bottom panel: event log, collapsible.
+- Right panel: detail of the selected host, 320 points wide at the start, resizable. It shows only when a host is selected, or when the user pinned it (`ui.detail_pinned`).
+- Bottom panel: event log, collapsible and resizable.
 - Status bar: backend mode, host count, send rate, data age, diagnostic counters.
 
 ### 7.2 Summary bar
@@ -623,9 +624,22 @@ Keys:
 
 ### 7.4 Detail panel
 
+- A title bar with Pin and Close. Close clears the selection and removes the pin.
+- Buttons for the shown host only: Pause or Resume, Reset counters, Copy IP, Remove. Each tooltip names the host. Remove shows the undo bar of 6.3.
+- "Recent state changes": the last 10 events of the host, the newest first, with time, old state, arrow, and new state. The tooltip shows the full time and the reason.
+
 - Shows target, label, address, reverse name, state with reason, all counters, and the configuration.
 - `egui_plot::Plot` with the RTT history of up to 600 probes. Lost probes are markers at the top in the `DOWN` color.
 - When the selection changes, the GUI sends `Command::Select`. With many selected hosts, the panel shows the first one.
+
+Event panel:
+
+- Columns: Time (HH:MM:SS, the full time with the UTC offset in the tooltip), Host, From, an arrow drawn with the painter, To, Reason.
+- The newest event is the first row. So the panel needs no auto-scroll.
+- A change to `DOWN`, `UNRESOLVED`, or `STALE` shows the host in strong text. Other changes show the reason in weak text.
+- Filters: "Selected hosts only", and the new state.
+- Copy puts the shown events on the clipboard as tab-separated text with a header line.
+- The title shows the count and the newest change to `DOWN`, `UNRESOLVED`, or `STALE`. It shows also when the panel is collapsed.
 
 ### 7.5 Dialogs
 
