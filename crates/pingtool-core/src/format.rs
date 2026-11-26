@@ -96,6 +96,8 @@ pub fn local_date(time: SystemTime, offset: i64) -> (i64, u32, u32) {
 /// Returns the offset of the local time zone from UTC in seconds at the time `secs`.
 #[cfg(target_os = "linux")]
 pub fn utc_offset_s(secs: i64) -> i64 {
+    // The targets are 64-bit, so time_t has 64 bits, also with musl 1.2.
+    #[allow(deprecated)]
     let time = secs as libc::time_t;
     // SAFETY: All-zero bytes are a valid tm. localtime_r writes only into `tm` and is
     // safe to call from several threads.
