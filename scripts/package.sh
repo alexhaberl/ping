@@ -4,7 +4,8 @@
 # Usage: scripts/package.sh VERSION ARCH GUI_BINARY CLI_BINARY OUT_DIR
 #
 # The archive pingtool-VERSION-linux-ARCH.tar.gz has one directory with the GUI binary,
-# the static CLI binary, install.sh, the .desktop file, the 256 px icon, and the README.
+# the static CLI binary, install.sh, the .desktop file, the 256 px icon, the SVG icon,
+# and the README.
 #
 # Exit status:
 #   0  The archive is in OUT_DIR.
@@ -33,6 +34,7 @@ install -m 755 "$cli" "$work/$name/pingtool-cli"
 install -m 755 "$root/packaging/install.sh" "$work/$name/install.sh"
 install -m 644 "$root/packaging/pingtool.desktop" "$work/$name/pingtool.desktop"
 install -m 644 "$root/packaging/pingtool.png" "$work/$name/pingtool.png"
+install -m 644 "$root/packaging/pingtool.svg" "$work/$name/pingtool.svg"
 install -m 644 "$root/README.md" "$work/$name/README.md"
 [ -f "$root/CHANGELOG.md" ] && install -m 644 "$root/CHANGELOG.md" "$work/$name/CHANGELOG.md"
 

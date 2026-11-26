@@ -783,7 +783,8 @@ strip = true
 
 ### 9.3 Packages
 
-- Linux: a `.tar.gz` with the binary, a `.desktop` file, a 256 px PNG icon, and the README.
+- Linux: a `.tar.gz` with the binary, a `.desktop` file, the icon as SVG (`packaging/pingtool.svg`) and as 256 px PNG, and the README.
+  `scripts/render-icon.py` makes the PNG from the shapes of the SVG. The window icon (`app::icon`) draws the same shapes.
   An AppImage is optional. An AppImage cannot hold `cap_net_raw`, so it needs `ping_group_range`.
 - Windows: a `.zip` with the `.exe`. Use `#![windows_subsystem = "windows"]` in release builds of the GUI.
 

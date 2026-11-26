@@ -87,17 +87,55 @@ fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> egui::Response {
     response
 }
 
-/// Returns the window icon: a ring with a dot, in a color that no state uses.
+/// Returns the logo part at the point (`x`, `y`) of the 64 x 64 area of
+/// `packaging/pingtool.svg`: 1 for blue, 2 for teal, 0 for nothing.
+///
+/// The shapes are those of the SVG: an arc of radius 24 and width 5.5 from 0 to 270
+/// degrees (clockwise from 3 o'clock) with round caps, a dot of radius 7 in the center,
+/// and a teal dot of radius 5 at (49, 15).
+fn logo_part(x: f32, y: f32) -> u8 {
+    let dist = |cx: f32, cy: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    const HALF: f32 = 5.5 / 2.0;
+    if dist(49.0, 15.0) <= 5.0 {
+        return 2;
+    }
+    if dist(32.0, 32.0) <= 7.0 || dist(56.0, 32.0) <= HALF || dist(32.0, 8.0) <= HALF {
+        return 1;
+    }
+    let angle = (y - 32.0).atan2(x - 32.0).to_degrees().rem_euclid(360.0);
+    if (dist(32.0, 32.0) - 24.0).abs() <= HALF && angle <= 270.0 {
+        return 1;
+    }
+    0
+}
+
+/// Returns the window icon: the logo of `packaging/pingtool.svg`, 128 x 128 pixels, with
+/// smooth edges from 4 x 4 samples for each pixel.
 pub fn icon() -> egui::IconData {
-    const SIZE: u32 = 64;
+    const SIZE: u32 = 128;
+    const SAMPLES: u32 = 4;
+    let scale = 64.0 / SIZE as f32;
+    let colors = [theme::ICON, theme::ICON_DOT];
     let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let r = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-            let on = r <= 8.0 || (20.0..=27.0).contains(&r);
-            let alpha = if on { 255 } else { 0 };
-            let [r, g, b] = theme::ICON;
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let mut sum = [0u32; 3];
+            let mut covered = 0u32;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let x = (px as f32 + (sx as f32 + 0.5) / SAMPLES as f32) * scale;
+                    let y = (py as f32 + (sy as f32 + 0.5) / SAMPLES as f32) * scale;
+                    let part = logo_part(x, y);
+                    if part > 0 {
+                        covered += 1;
+                        for (s, c) in sum.iter_mut().zip(colors[usize::from(part) - 1]) {
+                            *s += u32::from(c);
+                        }
+                    }
+                }
+            }
+            let [r, g, b] = sum.map(|s| s.checked_div(covered).unwrap_or(0) as u8);
+            let alpha = (covered * 255 / (SAMPLES * SAMPLES)) as u8;
             rgba.extend_from_slice(&[r, g, b, alpha]);
         }
     }
@@ -1852,6 +1890,24 @@ mod tests {
         let app = App::without_engine(Settings::default());
         assert_eq!(app.stale_limit(), Duration::from_millis(1000));
         assert!(!app.engine_stale(), "no engine is not a stale engine");
+    }
+
+    #[test]
+    fn icon_has_the_parts_of_the_logo() {
+        assert_eq!(logo_part(32.0, 32.0), 1, "center dot");
+        assert_eq!(logo_part(49.0, 15.0), 2, "teal dot");
+        assert_eq!(logo_part(32.0, 56.0), 1, "arc at the bottom");
+        assert_eq!(logo_part(8.0, 32.0), 1, "arc at the left");
+        assert_eq!(
+            logo_part(32.0 + 17.0, 32.0 - 17.0 + 8.0),
+            0,
+            "gap at the top right"
+        );
+        assert_eq!(logo_part(1.0, 1.0), 0, "corner");
+        let icon = icon();
+        let alpha = |x: u32, y: u32| icon.rgba[((y * icon.width + x) * 4 + 3) as usize];
+        assert_eq!(alpha(64, 64), 255);
+        assert_eq!(alpha(0, 0), 0);
     }
 
     #[test]

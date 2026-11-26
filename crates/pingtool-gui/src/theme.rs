@@ -68,8 +68,12 @@ pub fn palette(dark: bool) -> &'static Palette {
     if dark { &DARK } else { &LIGHT }
 }
 
-/// Color of the window icon. No state uses it.
-pub const ICON: [u8; 3] = [0x25, 0x63, 0xEB];
+/// Blue of the logo (`packaging/pingtool.svg`): the arc and the center dot. No state uses
+/// it.
+pub const ICON: [u8; 3] = [0x36, 0x78, 0xF5];
+/// Teal of the logo: the dot in the gap of the arc. It is only in the logo, never in the
+/// interface, so it cannot be mistaken for the `UP` color.
+pub const ICON_DOT: [u8; 3] = [0x36, 0xD6, 0xB0];
 
 /// Corner radius of buttons, fields, and frames.
 pub const RADIUS: u8 = 4;

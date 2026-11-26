@@ -23,6 +23,7 @@ here=$(dirname "$0")
 install -D -m 755 "$here/pingtool" "$prefix/bin/pingtool"
 install -D -m 755 "$here/pingtool-cli" "$prefix/bin/pingtool-cli"
 install -D -m 644 "$here/pingtool.png" "$prefix/share/icons/hicolor/256x256/apps/pingtool.png"
+install -D -m 644 "$here/pingtool.svg" "$prefix/share/icons/hicolor/scalable/apps/pingtool.svg"
 sed "s|^Exec=pingtool$|Exec=$prefix/bin/pingtool|" "$here/pingtool.desktop" > "$here/.pingtool.desktop"
 install -D -m 644 "$here/.pingtool.desktop" "$prefix/share/applications/pingtool.desktop"
 rm -f "$here/.pingtool.desktop"

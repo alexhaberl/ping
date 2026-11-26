@@ -26,6 +26,7 @@ The script copies the files to `~/.local` and needs no root:
 - `~/.local/bin/pingtool` and `~/.local/bin/pingtool-cli`
 - `~/.local/share/applications/pingtool.desktop`, for the application menu
 - `~/.local/share/icons/hicolor/256x256/apps/pingtool.png`
+- `~/.local/share/icons/hicolor/scalable/apps/pingtool.svg`
 
 To install for all users in `/usr/local`, run `sudo ./install.sh --system`.
 
