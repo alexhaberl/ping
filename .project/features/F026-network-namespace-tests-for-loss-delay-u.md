@@ -1,7 +1,7 @@
 ---
 id: F026
 title: Network namespace tests for loss, delay, unreachable and permission
-status: in_progress
+status: done
 phase: P05
 tags: [test]
 decisions: [ADR-005]
@@ -27,3 +27,7 @@ Integration tests against a real kernel path with known loss and delay.
   - loss and delay: SKIPPED, because tc (iproute2) and sch_netem are not on this machine. The parsing and the limits of the script were tested with sample lines only.
 - Open: run loss_delay.sh once. The CI job netns loads sch_netem, permits user namespaces, and fails if a test skips. It needs a push of main, or tc and sch_netem on this machine.
 - In a new network namespace, ping_group_range is '1 0', and a user namespace cannot write '1 0' (group 1 is not mapped). The permission test uses the default and removes CAP_NET_RAW with setpriv.
+- CI run 45878208333 (ubuntu-latest, sch_netem loaded, user namespaces permitted, PINGTOOL_NETNS_STRICT=1): all 4 tests passed, none skipped. Also in run 45877658131.
+- Loss and delay in CI: mean loss window 9.30 % (limit 10 % plus or minus 3 %), mean Avg 10 20.00 ms (limit 20 ms plus or minus 1 ms). Run 45877658131 gave the same values.
+- Unreachable in CI, with datagram and with raw sockets: DOWN with 'Packet filtered', 'Destination Host Unreachable', 'Time to live exceeded', and 'Frag needed and DF set' from the router.
+- Permission in CI: exit status 2 with the fix.
