@@ -3,7 +3,7 @@
 pingtool pings up to 2000 hosts at a 1 s interval and shows the state of each host.
 It has a GUI (`pingtool`) and a command without a GUI (`pingtool-cli`).
 The two programs use the same engine.
-pingtool runs on Linux (x86_64 and aarch64).
+pingtool runs on Linux (x86_64 and aarch64) and Windows (x86_64).
 
 ![pingtool in the dark theme: two DOWN hosts at the top with a red background, one UNRESOLVED host, 19 UP hosts, and one PAUSED host](docs/screenshots/main.png)
 
@@ -15,6 +15,23 @@ pingtool runs on Linux (x86_64 and aarch64).
     pingtool-cli bench --count N [--interval MS] [--duration S]
 
 ## Install
+
+### Windows
+
+Unzip `pingtool-VERSION-windows-x86_64.zip` on Windows 10 or later.
+Open `pingtool.exe` for the GUI or run `pingtool-cli.exe` from a terminal.
+Both use the Windows ICMP Helper API with a standard user account.
+
+For a quick check, run this from PowerShell in the extracted directory:
+
+```powershell
+@('127.0.0.1', '::1') | Set-Content -Encoding ascii .\loopback.csv
+.\pingtool-cli.exe run --hosts .\loopback.csv --format jsonl --duration 3
+```
+
+Both addresses should report a transition to `UP`.
+
+### Linux
 
 Download `pingtool-VERSION-linux-ARCH.tar.gz` of your architecture from the releases page.
 Unpack the archive and run the install script:
@@ -43,7 +60,7 @@ Until then, type the full path, for example `~/.local/bin/pingtool-cli`.
 The GUI needs glibc 2.28 or later and a working OpenGL driver.
 `pingtool-cli` is a static binary and runs on each Linux system of its architecture.
 
-## Permission
+## Permission on Linux
 
 pingtool needs the permission to open an ICMP socket.
 Most current Linux distributions give this permission to all users.
@@ -134,7 +151,8 @@ pingtool shows a missing value as `-`, never as 0.
 
 ### pingtool-cli
 
-`pingtool-cli run` pings the hosts of a host list until it gets SIGINT or SIGTERM.
+`pingtool-cli run` pings the hosts of a host list until interrupted with Ctrl+C or stopped by `--duration`.
+On Linux it also stops on SIGTERM.
 With `--format table`, it prints a summary line and one line for each host at each second.
 With `--format jsonl`, it prints one JSON object for each state change.
 
@@ -232,15 +250,15 @@ If a lookup fails for a host that has an address, the host keeps the address.
 |---|---|
 | 0 | Normal stop. |
 | 1 | Usage error, or the host list has no valid target. |
-| 2 | No ICMP socket opened. See "Permission". |
+| 2 | The ICMP backend could not start. On Linux, see "Permission on Linux". |
 
 ## Files
 
-| File | Linux path | Content |
-|---|---|---|
-| `settings.toml` | `$XDG_CONFIG_HOME/pingtool/` (default `~/.config/pingtool/`) | The settings of the GUI |
-| `hosts.csv` | `$XDG_DATA_HOME/pingtool/` (default `~/.local/share/pingtool/`) | The host list of the GUI |
-| `events-YYYY-MM-DD.csv` | `$XDG_DATA_HOME/pingtool/` | The state changes of one local day |
+| File | Linux path | Windows path | Content |
+|---|---|---|---|
+| `settings.toml` | `$XDG_CONFIG_HOME/pingtool/` (default `~/.config/pingtool/`) | `%APPDATA%\pingtool\config\` | The settings of the GUI |
+| `hosts.csv` | `$XDG_DATA_HOME/pingtool/` (default `~/.local/share/pingtool/`) | `%APPDATA%\pingtool\data\` | The host list of the GUI |
+| `events-YYYY-MM-DD.csv` | `$XDG_DATA_HOME/pingtool/` | `%APPDATA%\pingtool\data\` | The state changes of one local day |
 
 The GUI writes `hosts.csv` 2 s after the last change of the host list, and at the exit.
 It writes a temporary file first and then renames it, so the old file stays complete until the new file is complete.
@@ -324,8 +342,8 @@ Measure the engine with 2000 addresses for 20 s:
 - pingtool does not support IPv6 link-local addresses (`fe80::/10`), because they need an interface. It reports them as an error.
 - Linux sends about 1 ICMP error for each second to one host. With many unreachable hosts behind one router, some probes get no error. These probes show "no reply" instead of the ICMP text. The state is `DOWN` in both cases.
 - After a "Frag needed and DF set" error, Linux knows the smaller path MTU. The next probes with DF then fail locally with "Frag needed and DF set (local)".
-- The RTT comes from the receive time of the kernel. A step of the system clock gives a wrong RTT. pingtool drops an RTT below 0 or above 60 s.
-- The Windows version and the macOS version do not exist yet.
+- On Linux, RTT comes from the kernel receive timestamp. A step of the system clock can affect RTT. pingtool drops an RTT below 0 or above 60 s.
+- On Windows, the ICMP Helper API reports RTT in whole milliseconds. An RTT reported as zero appears as `<1` in the host table. IPv6 reply hop limit is unavailable, and ICMP error details depend on the status returned by Windows.
 
 ## Build
 
@@ -333,11 +351,16 @@ Install Rust 1.95 or later, then:
 
     cargo build --release
 
-The binaries are `target/release/pingtool` and `target/release/pingtool-cli`.
+The binaries are in `target/release/` (`pingtool` and `pingtool-cli`, with `.exe` extensions on Windows).
+On Windows, use the x64 MSVC Rust toolchain and the MSVC build tools.
 
 To test:
 
     cargo test --workspace
+
+On Linux, build the debug CLI and run the network namespace tests:
+
+    cargo build -p pingtool-cli
     tests/netns/run-all.sh target/debug/pingtool-cli
 
 The tests in `tests/netns/` need no root.

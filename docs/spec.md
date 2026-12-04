@@ -13,7 +13,7 @@ The name `pingtool` is a placeholder. Change it in the first commit if necessary
 - Monitor 2000 hosts at a 1 s interval on one machine, with a responsive GUI.
 - Show the state of each host with a text, a shape, and a color.
 - Measure the round-trip time (RTT) with sub-millisecond resolution on Linux.
-- Run on Linux first (x86_64 and aarch64). Port to Windows later with the same GUI and engine code.
+- Run on Linux (x86_64 and aarch64) and Windows (x86_64) with the same GUI and engine code.
 - Ship one binary per platform with no runtime to install.
 
 ### 1.2 In scope
@@ -358,18 +358,19 @@ Error texts use the names that `ping` uses:
 
 ### 4.6 Windows backend (milestone M5)
 
-Raw sockets on Windows need administrator rights. Use the ICMP helper API instead. It needs no rights.
+The Windows backend uses the ICMP Helper API with a standard user account.
 
 - Create one handle with `IcmpCreateFile` and one with `Icmp6CreateFile`.
 - Send with `IcmpSendEcho2Ex` and `Icmp6SendEcho2`, with an APC routine and no event.
   `IP_OPTION_INFORMATION` carries the TTL and `IP_FLAG_DF`.
-- Each request owns a reply buffer of `sizeof(ICMP_ECHO_REPLY) + payload_len + 8 + 32` bytes.
-  Keep the buffer in a slab until its APC runs. Pass the slab key as the APC context.
+- Each request owns its payload and an aligned reply buffer sized for the larger reply
+  header, the payload, an ICMP error header, and the I/O status block. The callback queues
+  the request ID, and the engine thread collects the result from the pending request map.
 - The API runs the APC only during an alertable wait on the calling thread.
   `Backend::wait` uses `SleepEx(ms, TRUE)`, so sends and APCs run on the engine thread.
-- Parse the reply with `IcmpParseReplies` and `Icmp6ParseReplies`. Map `IP_REQ_TIMED_OUT` to a lost probe, and other `IP_*` status values to error texts.
-- The API reports the RTT in whole milliseconds. Show "<1" for 0. Document this limit in the README.
-- The API handles the timeout. The engine timeout heap stays as a guard, with `timeout + 1000 ms`.
+- Parse replies with `IcmpParseReplies` and `Icmp6ParseReplies`. Convert Windows ICMP statuses to the shared error messages where the API supplies enough detail.
+- The API reports RTT in whole milliseconds and exposes the reply TTL for IPv4. Display a zero RTT as `<1` and a missing IPv6 reply hop limit as `-`.
+- The shared engine records the user-configured timeout. A native request stays open through the late-reply window, and its final `IP_REQ_TIMED_OUT` adds no second result. Cancel pending I/O and drain callbacks at shutdown.
 - Test 2000 outstanding requests early in M5. If the API limits them, send in batches and report the measured limit.
 
 ### 4.7 Resolver
@@ -859,6 +860,10 @@ Measure with `pingtool-cli bench` and with the GUI debug overlay, on loopback, i
 | GUI frame time with 2000 rows, sorted by RTT | Under 8 ms on a laptop CPU from 2020 or later |
 | Memory at 2000 hosts | Under 100 MB RSS |
 | Data age in the GUI | Under 2 snapshot intervals |
+
+The Windows x64 release build reached 2,000 loopback hosts in 1.01 s with a 1 s interval,
+p99 send deviation at most 1.7 ms, and a median of 15.3% of one CPU core across three
+12-second runs as a standard user.
 
 ## 11. Milestones
 

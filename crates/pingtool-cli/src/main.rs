@@ -30,7 +30,7 @@ const EXIT_NO_SOCKET: u8 = 2;
 /// Time between two reads of the snapshot.
 const POLL: Duration = Duration::from_millis(50);
 
-/// Set by SIGINT and SIGTERM. The main loop stops when it is true.
+/// Set by the platform's interrupt handler. The main loop stops when it is true.
 static STOP: AtomicBool = AtomicBool::new(false);
 
 /// Monitor many hosts with ICMP echo, without a GUI.
@@ -43,7 +43,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Ping the hosts of a host list until SIGINT or SIGTERM.
+    /// Ping the hosts of a host list until interrupted (Ctrl+C).
     Run(RunArgs),
     /// Ping addresses in 127.0.0.0/8 and print measurements of the engine.
     Bench(BenchArgs),
@@ -123,7 +123,25 @@ fn install_signal_handlers() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn install_signal_handlers() {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+
+    unsafe extern "system" fn on_signal(control: u32) -> i32 {
+        if matches!(control, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+            STOP.store(true, Ordering::SeqCst);
+            return 1;
+        }
+        0
+    }
+
+    // SAFETY: The handler is a static function that only accesses the atomic stop flag.
+    unsafe { SetConsoleCtrlHandler(Some(on_signal), 1) };
+}
+
+#[cfg(not(any(unix, windows)))]
 fn install_signal_handlers() {}
 
 /// Prints a start error and returns the exit status for it.
@@ -292,8 +310,8 @@ fn write_table(snapshot: &Snapshot, out: &mut String) {
         rtt.clear();
         avg10.clear();
         loss.clear();
-        format::rtt_ms(row.last_rtt_us, &mut rtt);
-        format::rtt_ms(row.avg10_us, &mut avg10);
+        format::probe_rtt_ms(row.last_rtt_us, &mut rtt);
+        format::probe_rtt_ms(row.avg10_us, &mut avg10);
         format::loss_pct(row.loss_pct, &mut loss);
         let _ = write!(out, "{:<10} {:<32} ", row.state.as_str(), row.target);
         match row.addr {
@@ -332,7 +350,49 @@ fn resources() -> (f64, u64) {
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn resources() -> (f64, u64) {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let mut memory = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The process pseudo-handle is valid without closing it. The API output
+    // pointers refer to correctly sized and initialized local structs.
+    let (have_cpu, have_memory) = unsafe {
+        let process = GetCurrentProcess();
+        (
+            GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0,
+            K32GetProcessMemoryInfo(process, &mut memory, memory.cb) != 0,
+        )
+    };
+    let seconds = |time: FILETIME| {
+        let ticks = (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        ticks as f64 / 10_000_000.0
+    };
+    let cpu = if have_cpu {
+        seconds(user) + seconds(kernel)
+    } else {
+        0.0
+    };
+    let peak_rss = if have_memory {
+        memory.PeakWorkingSetSize as u64
+    } else {
+        0
+    };
+    (cpu, peak_rss)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn resources() -> (f64, u64) {
     (0.0, 0)
 }

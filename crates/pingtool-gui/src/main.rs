@@ -76,6 +76,16 @@ fn main() -> anyhow::Result<()> {
 
     let options = eframe::NativeOptions {
         renderer: RENDERER,
+        #[cfg(windows)]
+        wgpu_options: {
+            let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+            setup.instance_descriptor.backends =
+                eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::DX12);
+            eframe::WgpuConfiguration {
+                wgpu_setup: setup.into(),
+                ..Default::default()
+            }
+        },
         viewport: egui::ViewportBuilder::default()
             .with_title("pingtool")
             .with_app_id("pingtool")

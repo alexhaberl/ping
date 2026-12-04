@@ -98,7 +98,12 @@ impl Engine {
             let backend = crate::backend::linux::LinuxBackend::open(rand::random())?;
             Self::start_with(backend, SystemClock, settings, hosts, repaint)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let backend = crate::backend::windows::WindowsBackend::open()?;
+            Self::start_with(backend, SystemClock, settings, hosts, repaint)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (settings, hosts, repaint, SystemClock);
             Err(StartError::Socket(
@@ -772,6 +777,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
             payload_len: host.config.payload_len,
             ttl: host.config.ttl,
             dont_fragment: host.config.dont_fragment,
+            receive_window: host.timeout() + LATE_GRACE,
         };
         let deadline = now + host.timeout();
         match self.backend.send(&request) {

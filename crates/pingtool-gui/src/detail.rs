@@ -66,7 +66,7 @@ fn row(ui: &mut Ui, label: &str, value: &str) {
 
 fn rtt(us: Option<u32>) -> String {
     let mut text = String::new();
-    format::rtt_ms(us, &mut text);
+    format::probe_rtt_ms(us, &mut text);
     text
 }
 
@@ -274,7 +274,9 @@ fn values(ui: &mut Ui, host: &RowSnapshot) {
                     rtt(host.max_us)
                 ),
             );
-            row(ui, "Jitter (ms)", &rtt(host.jitter_us));
+            let mut jitter = String::new();
+            format::rtt_ms(host.jitter_us, &mut jitter);
+            row(ui, "Jitter (ms)", &jitter);
             let mut loss = String::new();
             format::loss_pct(host.loss_pct, &mut loss);
             row(ui, "Loss (%)", &loss);

@@ -2022,6 +2022,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn start_error_shows_the_privilege_dialog() {
         let mut app = App::without_engine(Settings::default());
         app.start_error = Some(StartError::NoIcmpPermission {

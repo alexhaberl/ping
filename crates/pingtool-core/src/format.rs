@@ -6,6 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The text for a value that is missing. A missing value is never shown as 0.
 pub const MISSING: &str = "-";
 
+/// Writes an RTT measured by the backend, including Windows' sub-millisecond bucket.
+pub fn probe_rtt_ms(us: Option<u32>, out: &mut String) {
+    if cfg!(windows) && us == Some(0) {
+        out.push_str("<1");
+    } else {
+        rtt_ms(us, out);
+    }
+}
+
 /// Writes an RTT in milliseconds into `out`. The unit is not part of the text.
 ///
 /// Below 10 ms the text has two decimals, below 100 ms one decimal, and above that no
@@ -110,8 +119,49 @@ pub fn utc_offset_s(secs: i64) -> i64 {
     }
 }
 
-/// Returns the offset of the local time zone from UTC in seconds. Always 0 here.
-#[cfg(not(target_os = "linux"))]
+/// Returns the offset of the local time zone from UTC in seconds at the time `secs`.
+#[cfg(windows)]
+pub fn utc_offset_s(secs: i64) -> i64 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+    };
+
+    const EPOCH_SECS: i64 = 11_644_473_600; // Seconds from 1601 to the Unix epoch.
+    const TICKS_PER_SEC: i64 = 10_000_000;
+    let Some(ticks) = secs
+        .checked_add(EPOCH_SECS)
+        .and_then(|secs| secs.checked_mul(TICKS_PER_SEC))
+    else {
+        return 0;
+    };
+    if ticks < 0 {
+        return 0;
+    }
+    let file_time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks as u64 >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let mut local_as_utc = FILETIME::default();
+    // SAFETY: All pointers refer to live time structs. A null zone uses the current
+    // Windows time zone and its daylight-saving rules for the given UTC instant.
+    let converted = unsafe {
+        FileTimeToSystemTime(&file_time, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) != 0
+            && SystemTimeToFileTime(&local, &mut local_as_utc) != 0
+    };
+    if !converted {
+        return 0;
+    }
+    let local_ticks =
+        (i64::from(local_as_utc.dwHighDateTime) << 32) | i64::from(local_as_utc.dwLowDateTime);
+    (local_ticks - ticks) / TICKS_PER_SEC
+}
+
+/// Returns zero if local time conversion is unavailable on this platform.
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn utc_offset_s(_secs: i64) -> i64 {
     0
 }

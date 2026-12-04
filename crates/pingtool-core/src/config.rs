@@ -183,11 +183,12 @@ mod tests {
     #[test]
     fn platform_paths_end_with_pingtool() {
         if let Some(paths) = Paths::platform() {
-            assert!(
-                paths.settings().ends_with("pingtool/settings.toml"),
-                "{paths:?}"
-            );
-            assert!(paths.hosts().ends_with("pingtool/hosts.csv"), "{paths:?}");
+            #[cfg(windows)]
+            let (settings, hosts) = ("pingtool/config/settings.toml", "pingtool/data/hosts.csv");
+            #[cfg(not(windows))]
+            let (settings, hosts) = ("pingtool/settings.toml", "pingtool/hosts.csv");
+            assert!(paths.settings().ends_with(settings), "{paths:?}");
+            assert!(paths.hosts().ends_with(hosts), "{paths:?}");
         }
     }
 
