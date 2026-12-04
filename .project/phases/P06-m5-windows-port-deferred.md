@@ -1,7 +1,7 @@
 ---
 id: P06
 title: M5 Windows port
-status: in_progress
+status: done
 ---
 
 ## Goal

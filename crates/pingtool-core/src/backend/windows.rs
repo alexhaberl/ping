@@ -410,6 +410,12 @@ impl Backend for WindowsBackend {
     fn info(&self) -> BackendInfo {
         self.info.clone()
     }
+
+    fn defer_cleanup(&self) -> bool {
+        // Closing ICMP handles can wait for outstanding requests. Their buffers and
+        // callbacks must stay on the issuing engine thread until cleanup completes.
+        !self.pending.is_empty()
+    }
 }
 
 impl WindowsBackend {
