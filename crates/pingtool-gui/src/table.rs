@@ -1487,11 +1487,11 @@ fn cell(
             }
             None => buf.push_str(format::MISSING),
         },
-        Column::Rtt => format::rtt_ms(row.last_rtt_us, buf),
-        Column::Avg10 => format::rtt_ms(row.avg10_us, buf),
-        Column::Min => format::rtt_ms(row.min_us, buf),
-        Column::Max => format::rtt_ms(row.max_us, buf),
-        Column::Avg => format::rtt_ms(row.avg_us, buf),
+        Column::Rtt => format::probe_rtt_ms(row.last_rtt_us, buf),
+        Column::Avg10 => format::probe_rtt_ms(row.avg10_us, buf),
+        Column::Min => format::probe_rtt_ms(row.min_us, buf),
+        Column::Max => format::probe_rtt_ms(row.max_us, buf),
+        Column::Avg => format::probe_rtt_ms(row.avg_us, buf),
         Column::Jitter => format::rtt_ms(row.jitter_us, buf),
         Column::Loss => format::loss_pct(row.loss_pct, buf),
         Column::Sent => {
@@ -1671,7 +1671,7 @@ fn sparkline(ui: &mut Ui, row: &RowSnapshot, fixed_us: u32) {
             text.push_str(": ");
             match row.spark[index] {
                 Some(rtt) => {
-                    format::rtt_ms(Some(rtt), &mut text);
+                    format::probe_rtt_ms(Some(rtt), &mut text);
                     text.push_str(" ms");
                 }
                 None => text.push_str("lost"),

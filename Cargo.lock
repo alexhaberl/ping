@@ -2092,6 +2092,7 @@ dependencies = [
  "libc",
  "pingtool-core",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2111,6 +2112,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

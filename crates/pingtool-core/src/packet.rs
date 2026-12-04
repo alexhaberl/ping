@@ -139,15 +139,20 @@ pub fn build_echo_request(
     buf.extend_from_slice(&ident.to_be_bytes());
     buf.extend_from_slice(&seq.to_be_bytes());
 
-    let token = token.to_bytes();
-    buf.extend_from_slice(&token[..payload_len.min(TOKEN_LEN)]);
-    let pattern_len = payload_len.saturating_sub(TOKEN_LEN);
-    buf.extend((0..pattern_len).map(|i| i as u8));
+    append_echo_payload(buf, token, payload_len);
 
     if proto == Proto::V4 {
         let sum = checksum(buf);
         buf[2..4].copy_from_slice(&sum.to_be_bytes());
     }
+}
+
+/// Appends the token and fill bytes shared by the wire and the Windows ICMP API.
+pub(crate) fn append_echo_payload(buf: &mut Vec<u8>, token: &Token, payload_len: usize) {
+    let token = token.to_bytes();
+    buf.extend_from_slice(&token[..payload_len.min(TOKEN_LEN)]);
+    let pattern_len = payload_len.saturating_sub(TOKEN_LEN);
+    buf.extend((0..pattern_len).map(|i| i as u8));
 }
 
 /// Sets the time in the token of an echo request that [`build_echo_request`] wrote.

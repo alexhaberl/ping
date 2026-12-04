@@ -54,9 +54,31 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  package-windows:
+    name: package Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
+      - name: Package
+        shell: pwsh
+        run: >-
+          ./scripts/package-windows.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1))
+          -BinaryDir target/x86_64-pc-windows-msvc/release -DistDir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: release
-    needs: package
+    needs: [package, package-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

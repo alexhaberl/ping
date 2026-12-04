@@ -31,6 +31,8 @@ pub struct SendRequest {
     pub ttl: u8,
     /// Set the DF flag. IPv4 only.
     pub dont_fragment: bool,
+    /// How long the backend may receive a reply, including the late-reply window.
+    pub receive_window: Duration,
 }
 
 /// The result of [`Backend::send`].
@@ -148,10 +150,17 @@ impl fmt::Display for BackendInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum StartError {
     /// The operating system did not permit an ICMP socket.
-    #[error(
-        "pingtool cannot open an ICMP socket: {detail}. \
+    #[cfg_attr(
+        target_os = "linux",
+        error(
+            "pingtool cannot open an ICMP socket: {detail}. \
          Permit ping sockets with the sysctl net.ipv4.ping_group_range, \
          or give the binary the capability cap_net_raw."
+        )
+    )]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        error("pingtool cannot open an ICMP socket: {detail}.")
     )]
     NoIcmpPermission {
         /// The error of the operating system.

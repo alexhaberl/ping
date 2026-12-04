@@ -5,6 +5,10 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Native Windows x64 builds of the GUI and CLI use the Windows ICMP Helper API for IPv4 and IPv6 with a standard user account.
+
 ## [0.2.1] - 2026-11-26
 
 ### Changed

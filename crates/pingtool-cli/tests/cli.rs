@@ -24,10 +24,18 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn unavailable_icmp(reason: impl std::fmt::Display) {
+    if cfg!(windows) {
+        panic!("Windows ICMP check could not run: {reason}");
+    } else {
+        eprintln!("SKIPPED: {reason}");
+    }
+}
+
 /// Reports whether the test must stop because the machine does not permit ICMP sockets.
 fn no_icmp(output: &Output) -> bool {
     if output.status.code() == Some(2) {
-        eprintln!("SKIPPED: {}", stderr(output));
+        unavailable_icmp(stderr(output));
         return true;
     }
     false
@@ -198,7 +206,7 @@ fn loopback_2000_hosts_are_up_within_3_seconds() {
     let engine = match Engine::start(settings, hosts, Box::new(|| {})) {
         Ok(engine) => engine,
         Err(err) => {
-            eprintln!("SKIPPED: {err}");
+            unavailable_icmp(err);
             return;
         }
     };
@@ -225,6 +233,7 @@ fn loopback_2000_hosts_are_up_within_3_seconds() {
 }
 
 /// IPv6: the address ::1 and a name with only an AAAA record (ip6-loopback in /etc/hosts).
+#[cfg(target_os = "linux")]
 #[test]
 fn ipv6_loopback_and_a_name_with_only_an_ipv6_address_are_up() {
     let path = host_file("v6.csv", "::1,literal\nip6-loopback,name\n");
@@ -256,6 +265,32 @@ fn ipv6_loopback_and_a_name_with_only_an_ipv6_address_are_up() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_cli_reports_both_loopback_addresses_up() {
+    let path = host_file("loopback.csv", "127.0.0.1,ipv4\n::1,ipv6\n");
+    let output = cli(&[
+        "run",
+        "--hosts",
+        path.to_str().unwrap(),
+        "--format",
+        "jsonl",
+        "--duration",
+        "2",
+    ]);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    for target in ["127.0.0.1", "::1"] {
+        assert!(
+            out.contains(&format!(
+                "\"target\":\"{target}\",\"from\":\"PENDING\",\"to\":\"UP\""
+            )),
+            "{out}"
+        );
+    }
+}
+
 /// The loopback test of docs/spec.md section 10.2 for IPv6. IPv6 has one loopback address,
 /// so 500 hosts use ::1. Each probe has its own sequence number for the address.
 #[test]
@@ -268,12 +303,12 @@ fn loopback_500_hosts_on_ipv6_are_up_within_3_seconds() {
     let engine = match Engine::start(settings, hosts, Box::new(|| {})) {
         Ok(engine) => engine,
         Err(err) => {
-            eprintln!("SKIPPED: {err}");
+            unavailable_icmp(err);
             return;
         }
     };
     if engine.backend_info().v6.is_none() {
-        eprintln!("SKIPPED: no IPv6 ICMP socket");
+        unavailable_icmp("no IPv6 ICMP socket");
         return;
     }
     let start = Instant::now();
@@ -292,11 +327,12 @@ fn loopback_500_hosts_on_ipv6_are_up_within_3_seconds() {
     }
     let snapshot = engine.snapshot();
     assert_eq!(snapshot.diag.foreign, 0);
+    let reply_hop_limit = if cfg!(windows) { None } else { Some(64) };
     assert!(
         snapshot
             .rows
             .iter()
-            .all(|row| row.lost == 0 && row.reply_ttl == Some(64))
+            .all(|row| row.lost == 0 && row.reply_ttl == reply_hop_limit)
     );
     engine.shutdown();
 }

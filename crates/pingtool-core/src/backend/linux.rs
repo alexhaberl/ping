@@ -814,6 +814,7 @@ mod tests {
             payload_len,
             ttl,
             dont_fragment,
+            receive_window: Duration::from_secs(2),
         };
         let SendOutcome::Sent { sent_ns } = backend.send(&request) else {
             panic!("send to {addr} failed");

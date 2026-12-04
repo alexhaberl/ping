@@ -226,6 +226,7 @@ const HELP_FAMILY: &str = "Which address of a hostname to ping.";
 /// Returns the text of the privilege dialog for the binary at `exe`.
 ///
 /// The text gives the two ways to permit ICMP sockets, with commands that the user can copy.
+#[cfg(target_os = "linux")]
 pub fn privilege_text(exe: &str) -> String {
     format!(
         "pingtool cannot open an ICMP socket.\n\
@@ -245,7 +246,13 @@ pub fn current_exe() -> String {
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map(|path| path.display().to_string())
-        .unwrap_or_else(|_| "/path/to/pingtool".to_owned())
+        .unwrap_or_else(|_| {
+            if cfg!(windows) {
+                "pingtool.exe".to_owned()
+            } else {
+                "/path/to/pingtool".to_owned()
+            }
+        })
 }
 
 /// What the user selected in the start error dialog.
@@ -261,26 +268,38 @@ pub enum StartErrorAction {
 /// pingtool cannot do its work without the engine.
 pub fn start_error(ui: &mut Ui, error: &StartError, exe: &str) -> StartErrorAction {
     let mut action = StartErrorAction::None;
-    let (title, text) = match error {
-        StartError::NoIcmpPermission { .. } => ("No permission for ICMP", privilege_text(exe)),
-        other => ("The engine did not start", other.to_string()),
+    #[cfg(target_os = "linux")]
+    let commands = match error {
+        StartError::NoIcmpPermission { detail } => Some((privilege_text(exe), detail)),
+        _ => None,
     };
-    let commands = matches!(error, StartError::NoIcmpPermission { .. });
+    #[cfg(not(target_os = "linux"))]
+    let commands: Option<(String, &String)> = {
+        let _ = exe;
+        None
+    };
+    let title = if commands.is_some() {
+        "No permission for ICMP"
+    } else {
+        "The engine did not start"
+    };
     Dialog::new("start_error", title, Icon::Warning)
         .width(theme::WIDTH_MESSAGE + 120.0)
         .closable(false)
         .show(ui.ctx(), |ui, part, _| match part {
             Part::Body => {
-                if let StartError::NoIcmpPermission { detail } = error {
-                    ui.label(RichText::new(&text).monospace());
+                if let Some((text, detail)) = &commands {
+                    ui.label(RichText::new(text).monospace());
                     ui.add_space(6.0);
                     ui.label(format!("Error of the operating system: {detail}"));
                 } else {
-                    ui.label(&text);
+                    ui.label(error.to_string());
                 }
             }
             Part::Footer => {
-                if commands && ui.add(dialog::button("Copy commands")).clicked() {
+                if let Some((text, _)) = &commands
+                    && ui.add(dialog::button("Copy commands")).clicked()
+                {
                     ui.ctx().copy_text(text.clone());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -298,6 +317,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn privilege_text_is_that_of_the_specification() {
         let text = privilege_text("/opt/pingtool/pingtool");
         assert!(text.starts_with("pingtool cannot open an ICMP socket.\n"));
@@ -516,7 +536,7 @@ mod tests {
 
     #[test]
     fn current_exe_is_an_absolute_path() {
-        assert!(current_exe().starts_with('/'));
+        assert!(std::path::Path::new(&current_exe()).is_absolute());
     }
 }
 
