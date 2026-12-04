@@ -5,9 +5,15 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-04
+
 ### Fixed
 
-- On Windows, the GUI and CLI finish logging and can close while the engine thread cleans up outstanding ICMP requests.
+- On Windows, the GUI and the CLI stop in a short time, also when many requests are open. Before, a stop with 2000 hosts that did not reply took about 11 s. The event log is complete before the program ends.
+
+### Changed
+
+- The Windows build is now tested with 2000 hosts that do not reply: all hosts become `DOWN` with "no reply", with about 22,000 requests open at one time.
 
 ## [0.2.2] - 2026-12-04
 
@@ -82,7 +88,8 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - If pingtool cannot open an ICMP socket, it shows the commands that give the permission.
 - The Linux package has an install script, a `.desktop` file, and an icon.
 
-[Unreleased]: https://github.com/scuq/ping/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/scuq/ping/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/scuq/ping/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/scuq/ping/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/scuq/ping/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/scuq/ping/compare/v0.1.0...v0.2.0
