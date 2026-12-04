@@ -1,6 +1,6 @@
 //! Windows backend: ICMP helper API.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -54,19 +54,26 @@ impl Drop for IcmpHandle {
     }
 }
 
+/// How long a request that already has its result stays in the pending map after its
+/// receive window. The API can still queue an APC for it, and that APC uses the buffers.
+const APC_GRACE: Duration = Duration::from_secs(10);
+
 struct Completion {
     id: u64,
-    queue: Sender<u64>,
+    /// Sends the request id and the number of bytes that the API wrote.
+    queue: Sender<(u64, usize)>,
 }
 
 unsafe extern "system" fn echo_completed(
     context: *mut c_void,
-    _status: *mut IO_STATUS_BLOCK,
+    status: *mut IO_STATUS_BLOCK,
     _reserved: u32,
 ) {
-    // SAFETY: The request retains its Arc until this completion has left the APC queue.
+    // SAFETY: The pending map keeps the request and its Arc until this APC has run.
     let completion = unsafe { &*context.cast::<Completion>() };
-    let _ = completion.queue.send(completion.id);
+    // SAFETY: The API gives the status block of this request, or null.
+    let written = unsafe { status.as_ref() }.map_or(0, |status| status.Information);
+    let _ = completion.queue.send((completion.id, written));
 }
 
 struct PendingEcho {
@@ -76,10 +83,14 @@ struct PendingEcho {
     // The API writes native reply structs here. Allocate with at least their alignment.
     reply: Vec<u64>,
     completion: Arc<Completion>,
+    /// The result was already given at the send. The APC only frees the buffers.
+    reported: bool,
 }
 
 impl PendingEcho {
-    fn event(&mut self, parse: bool) -> Option<BackendEvent> {
+    /// Makes the event of a finished request. `written` is the number of bytes that the
+    /// API wrote into the reply buffer, or `None` for a result at the send.
+    fn event(&mut self, parse: bool, written: Option<usize>) -> Option<BackendEvent> {
         let bytes = self.reply.len() * size_of::<u64>();
         let buffer = self.reply.as_mut_ptr().cast::<c_void>();
         if parse {
@@ -129,8 +140,13 @@ impl PendingEcho {
             {
                 *bytes = word.to_ne_bytes();
             }
+            // The IPv6 header has no data size. The echoed data is the rest of what the
+            // API wrote.
             let offset = size_of::<ICMPV6_ECHO_REPLY_LH>();
-            let payload = &reply[offset..offset + self.request.len()];
+            let size = written.map_or(self.request.len(), |n| n.saturating_sub(offset));
+            let payload = reply
+                .get(offset..offset.saturating_add(size))
+                .unwrap_or_default();
             (
                 IpAddr::from(Ipv6Addr::from(addr)),
                 header.Status,
@@ -206,8 +222,10 @@ pub struct WindowsBackend {
     info: BackendInfo,
     next_id: u64,
     pending: HashMap<u64, PendingEcho>,
-    completed: Receiver<u64>,
-    completion_queue: Sender<u64>,
+    /// Requests with a result at the send, in send order, with the time to drop them.
+    reported: VecDeque<(Instant, u64)>,
+    completed: Receiver<(u64, usize)>,
+    completion_queue: Sender<(u64, usize)>,
     ready: Vec<BackendEvent>,
 }
 
@@ -233,6 +251,7 @@ impl WindowsBackend {
             info,
             next_id: 0,
             pending: HashMap::new(),
+            reported: VecDeque::new(),
             completed,
             completion_queue,
             ready: Vec::new(),
@@ -240,10 +259,21 @@ impl WindowsBackend {
     }
 
     fn collect(&mut self) {
-        for id in self.completed.try_iter() {
-            if let Some(mut pending) = self.pending.remove(&id) {
-                self.ready.extend(pending.event(true));
+        for (id, written) in self.completed.try_iter() {
+            if let Some(mut pending) = self.pending.remove(&id)
+                && !pending.reported
+            {
+                self.ready.extend(pending.event(true, Some(written)));
             }
+        }
+        // After its receive window and APC_GRACE, the API has finished a request. If no
+        // APC came for a request with a result at the send, no APC will come.
+        let now = Instant::now();
+        while let Some(&(expires, id)) = self.reported.front()
+            && expires <= now
+        {
+            self.reported.pop_front();
+            self.pending.remove(&id);
         }
     }
 }
@@ -302,6 +332,7 @@ impl Backend for WindowsBackend {
                 id,
                 queue: self.completion_queue.clone(),
             }),
+            reported: false,
         };
         let options = IP_OPTION_INFORMATION {
             Ttl: request.ttl,
@@ -355,7 +386,8 @@ impl Backend for WindowsBackend {
             }
         };
         if count != 0 {
-            self.ready.extend(pending.event(false));
+            self.ready.extend(pending.event(false, None));
+            self.keep_reported(id, pending, request.receive_window);
             return SendOutcome::Sent { sent_ns };
         }
         // SAFETY: This reads the failure code from the ICMP call above.
@@ -364,7 +396,10 @@ impl Backend for WindowsBackend {
                 self.pending.insert(id, pending);
                 SendOutcome::Sent { sent_ns }
             }
-            IP_REQ_TIMED_OUT => SendOutcome::Sent { sent_ns },
+            IP_REQ_TIMED_OUT => {
+                self.keep_reported(id, pending, request.receive_window);
+                SendOutcome::Sent { sent_ns }
+            }
             ERROR_NOT_ENOUGH_MEMORY | ERROR_NO_SYSTEM_RESOURCES | IP_NO_RESOURCES => {
                 SendOutcome::Again
             }
@@ -374,6 +409,17 @@ impl Backend for WindowsBackend {
 
     fn info(&self) -> BackendInfo {
         self.info.clone()
+    }
+}
+
+impl WindowsBackend {
+    /// Keeps a request that has its result already, because the API can still queue an
+    /// APC that uses its buffers.
+    fn keep_reported(&mut self, id: u64, mut pending: PendingEcho, receive_window: Duration) {
+        pending.reported = true;
+        self.pending.insert(id, pending);
+        self.reported
+            .push_back((Instant::now() + receive_window + APC_GRACE, id));
     }
 }
 
@@ -390,7 +436,7 @@ impl Drop for WindowsBackend {
         while !self.pending.is_empty() && Instant::now() < deadline {
             // SAFETY: Cancellation completes asynchronously via the same issuing thread.
             unsafe { SleepEx(10, 1) };
-            for id in self.completed.try_iter() {
+            for (id, _) in self.completed.try_iter() {
                 self.pending.remove(&id);
             }
         }
@@ -399,7 +445,7 @@ impl Drop for WindowsBackend {
             drop(self.v6.take());
             // SAFETY: Give any newly queued cancellation completions a chance to run.
             unsafe { SleepEx(0, 1) };
-            for id in self.completed.try_iter() {
+            for (id, _) in self.completed.try_iter() {
                 self.pending.remove(&id);
             }
             if !self.pending.is_empty() {
