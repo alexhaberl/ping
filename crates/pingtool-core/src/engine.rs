@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 
 use crate::backend::{
     Backend, BackendEvent, BackendInfo, SendOutcome, SendRequest, StartError, Timing,
@@ -80,6 +80,7 @@ struct Shared {
 pub struct Engine {
     thread: Option<JoinHandle<()>>,
     commands: Sender<Command>,
+    deferred_cleanup: Receiver<()>,
     shared: Arc<Shared>,
     info: BackendInfo,
 }
@@ -126,17 +127,31 @@ impl Engine {
         )
         .map_err(|err| StartError::Thread(err.to_string()))?;
         let (commands, receiver) = unbounded();
+        let (cleanup_ready, deferred_cleanup) = bounded(1);
         let info = backend.info();
         let mut core = Core::new(backend, clock, resolver, settings, receiver, repaint);
         let shared = core.shared.clone();
         core.add_hosts(hosts);
         let thread = thread::Builder::new()
             .name("engine".to_owned())
-            .spawn(move || while core.step() {})
+            .spawn(move || {
+                while core.step() {}
+                if core.backend.defer_cleanup() {
+                    let backend = {
+                        // Drop the rest of the core, including the CSV writer, before
+                        // releasing the front end to exit.
+                        let finished = core;
+                        finished.backend
+                    };
+                    let _ = cleanup_ready.send(());
+                    drop(backend);
+                }
+            })
             .map_err(|err| StartError::Thread(err.to_string()))?;
         Ok(Engine {
             thread: Some(thread),
             commands,
+            deferred_cleanup,
             shared,
             info,
         })
@@ -170,15 +185,18 @@ impl Engine {
             .unwrap_or(Duration::ZERO)
     }
 
-    /// Stops the engine thread and waits for its end.
+    /// Stops the engine and waits for its event log to be flushed. On Windows,
+    /// outstanding ICMP requests may still be cleaned up on the engine thread.
     pub fn shutdown(mut self) {
         self.stop();
     }
 
     fn stop(&mut self) {
-        let _ = self.commands.send(Command::Shutdown);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let _ = self.commands.send(Command::Shutdown);
+            if self.deferred_cleanup.recv().is_err() {
+                let _ = thread.join();
+            }
         }
     }
 }

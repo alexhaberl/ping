@@ -968,6 +968,72 @@ fn shutdown_ends_the_loop() {
 }
 
 #[test]
+fn shutdown_drops_engine_state_before_deferred_backend_cleanup() {
+    struct SlowCleanup {
+        backend: FakeBackend,
+        started: Sender<()>,
+        release: Receiver<()>,
+    }
+
+    impl Backend for SlowCleanup {
+        fn wait(&mut self, timeout: Duration, events: &mut Vec<BackendEvent>) {
+            self.backend.wait(timeout, events);
+        }
+
+        fn send(&mut self, request: &SendRequest) -> SendOutcome {
+            self.backend.send(request)
+        }
+
+        fn info(&self) -> BackendInfo {
+            self.backend.info()
+        }
+
+        fn defer_cleanup(&self) -> bool {
+            true
+        }
+    }
+
+    impl Drop for SlowCleanup {
+        fn drop(&mut self) {
+            let _ = self.started.send(());
+            let _ = self.release.recv_timeout(Duration::from_secs(10));
+        }
+    }
+
+    let (started, cleanup_started) = bounded(1);
+    let (release_cleanup, release) = bounded(1);
+    let (repaint_guard, repaint_alive) = bounded::<()>(0);
+    let engine = Engine::start_with(
+        SlowCleanup {
+            backend: FakeBackend::for_thread(),
+            started,
+            release,
+        },
+        SystemClock,
+        Settings::default(),
+        vec![],
+        Box::new(move || {
+            let _ = &repaint_guard;
+        }),
+    )
+    .unwrap();
+    let (stopped, shutdown_returned) = bounded(1);
+    let caller = thread::spawn(move || {
+        engine.shutdown();
+        let _ = stopped.send(());
+    });
+    let deadline = Duration::from_secs(5);
+    cleanup_started.recv_timeout(deadline).unwrap();
+    shutdown_returned.recv_timeout(deadline).unwrap();
+    assert_eq!(
+        repaint_alive.try_recv(),
+        Err(crossbeam_channel::TryRecvError::Disconnected)
+    );
+    release_cleanup.send(()).unwrap();
+    caller.join().unwrap();
+}
+
+#[test]
 fn engine_thread_with_a_fake_backend() {
     let clock = FakeClock::new();
     let backend = FakeBackend::new(clock.clone());

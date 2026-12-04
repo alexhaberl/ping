@@ -187,6 +187,12 @@ pub trait Backend: Send + 'static {
 
     /// Returns what the backend uses.
     fn info(&self) -> BackendInfo;
+
+    /// Allows the front end to stop waiting once the engine loop and its event writer
+    /// have stopped. The backend is still dropped on the engine thread.
+    fn defer_cleanup(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

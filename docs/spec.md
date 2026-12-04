@@ -370,7 +370,8 @@ The Windows backend uses the ICMP Helper API with a standard user account.
   `Backend::wait` uses `SleepEx(ms, TRUE)`, so sends and APCs run on the engine thread.
 - Parse replies with `IcmpParseReplies` and `Icmp6ParseReplies`. Convert Windows ICMP statuses to the shared error messages where the API supplies enough detail.
 - The API reports RTT in whole milliseconds and exposes the reply TTL for IPv4. Display a zero RTT as `<1` and a missing IPv6 reply hop limit as `-`.
-- The shared engine records the user-configured timeout. A native request stays open through the late-reply window, and its final `IP_REQ_TIMED_OUT` adds no second result. Cancel pending I/O and drain callbacks at shutdown.
+- The shared engine records the user-configured timeout. A native request stays open through the late-reply window, and its final `IP_REQ_TIMED_OUT` adds no second result.
+- At shutdown, the front end waits for the event log to finish writing. If ICMP requests are still pending, the issuing engine thread retains their buffers and handles for cleanup while the front end closes.
 - Test 2000 outstanding requests early in M5. If the API limits them, send in batches and report the measured limit.
 
 ### 4.7 Resolver

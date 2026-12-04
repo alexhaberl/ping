@@ -5,6 +5,10 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, the GUI and CLI finish logging and can close while the engine thread cleans up outstanding ICMP requests.
+
 ## [0.2.2] - 2026-12-04
 
 ### Added
