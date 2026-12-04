@@ -5,9 +5,12 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-04
+
 ### Added
 
-- Native Windows x64 builds of the GUI and CLI use the Windows ICMP Helper API for IPv4 and IPv6 with a standard user account.
+- Native Windows x64 builds of the GUI and CLI use the Windows ICMP Helper API for IPv4 and IPv6 with a standard user account. The release has `pingtool-0.2.2-windows-x86_64.zip`.
+- Known limit: the Windows build is not yet tested with 2000 hosts that do not reply. It is tested with 2000 loopback hosts.
 
 ## [0.2.1] - 2026-11-26
 
@@ -75,7 +78,8 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - If pingtool cannot open an ICMP socket, it shows the commands that give the permission.
 - The Linux package has an install script, a `.desktop` file, and an icon.
 
-[Unreleased]: https://github.com/scuq/ping/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/scuq/ping/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/scuq/ping/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/scuq/ping/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/scuq/ping/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/scuq/ping/releases/tag/v0.1.0
