@@ -76,7 +76,7 @@ enum Format {
 
 #[derive(Args)]
 struct BenchArgs {
-    /// Number of addresses. The first address is 127.0.0.1.
+    /// Number of loopback entries, starting at 127.0.0.1.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
     count: u32,
     /// Interval in milliseconds.
@@ -343,10 +343,11 @@ fn resources() -> (f64, u64) {
         usage
     };
     let seconds = |tv: libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 / 1e6;
-    // Linux gives ru_maxrss in kilobytes.
+    // Darwin reports bytes. Linux reports KiB.
+    let rss_unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
     (
         seconds(usage.ru_utime) + seconds(usage.ru_stime),
-        usage.ru_maxrss as u64 * 1024,
+        usage.ru_maxrss as u64 * rss_unit,
     )
 }
 
@@ -415,8 +416,14 @@ fn bench(args: &BenchArgs) -> u8 {
     let first = u32::from(Ipv4Addr::new(127, 0, 0, 1));
     let hosts: Vec<HostConfigWithoutId> = (0..args.count)
         .map(|i| {
-            let addr = Ipv4Addr::from(first + i).to_string();
-            HostConfigWithoutId::new(&addr, &settings.defaults)
+            // Only 127.0.0.1 is guaranteed to be assigned on a fresh Mac.
+            let offset = if cfg!(target_os = "macos") { 0 } else { i };
+            let addr = Ipv4Addr::from(first + offset).to_string();
+            let mut host = HostConfigWithoutId::new(&addr, &settings.defaults);
+            if cfg!(target_os = "macos") {
+                host.label = Some(format!("loopback-{i}"));
+            }
+            host
         })
         .collect();
 

@@ -11,7 +11,7 @@ publish.workspace = true
 name = "pingtool"
 path = "src/main.rs"
 
-# The renderer follows the target: glow on Linux, wgpu on Windows.
+# The renderer follows the target: glow on Linux, wgpu on Windows and macOS.
 # A feature selects the other renderer.
 [features]
 glow = ["eframe/glow"]
@@ -29,10 +29,10 @@ egui_plot.workspace = true
 rfd.workspace = true
 tracing-subscriber.workspace = true
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 eframe = { workspace = true, features = ["glow"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 eframe = { workspace = true, features = ["wgpu"] }
 
 [dev-dependencies]

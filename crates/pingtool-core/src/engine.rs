@@ -104,7 +104,12 @@ impl Engine {
             let backend = crate::backend::windows::WindowsBackend::open()?;
             Self::start_with(backend, SystemClock, settings, hosts, repaint)
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            let backend = crate::backend::macos::MacBackend::open(rand::random())?;
+            Self::start_with(backend, SystemClock, settings, hosts, repaint)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (settings, hosts, repaint, SystemClock);
             Err(StartError::Socket(

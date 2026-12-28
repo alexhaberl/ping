@@ -1,0 +1,48 @@
+name: macOS
+
+on:
+  workflow_call:
+  push:
+    branches: [feat/macos-universal]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  native:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, arch: arm64 }
+          - { runner: macos-26-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check native environment
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(id -u)" != 0
+          sw_vers
+      - run: cargo test --locked -p pingtool-core -p pingtool-cli
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --locked -p pingtool-gui
+      - run: cargo build --workspace --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            target/release/pingtool
+            target/release/pingtool-cli
+          if-no-files-found: error
+          retention-days: 2
