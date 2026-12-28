@@ -11,79 +11,47 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
-  native:
-    name: macOS ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: macos-15, arch: arm64 }
-          - { runner: macos-26-intel, arch: x86_64 }
-    runs-on: ${{ matrix.runner }}
+  universal:
+    name: Build universal ZIP and test on Apple silicon
+    runs-on: macos-26
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Check native environment
+      - name: Native tests
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(uname -m)" = arm64
           test "$(id -u)" != 0
           sw_vers
-      - run: cargo test --locked -p pingtool-core -p pingtool-cli
-      - name: Check timeouts and shutdown on loopback
-        run: |
-          cargo build --locked --release -p pingtool-cli
-          bash tests/macos/timeout.sh target/release/pingtool-cli
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --locked -p pingtool-gui
-      - run: cargo build --workspace --release --locked
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-${{ matrix.arch }}
-          path: |
-            target/release/pingtool
-            target/release/pingtool-cli
-          if-no-files-found: error
-          retention-days: 2
-
-  package:
-    name: Universal ZIP
-    needs: native
-    runs-on: macos-26-intel
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: macos-*
-          path: slices
+          sysctl net.inet6.icmp6.errppslimit
+          cargo test --locked -p pingtool-core -p pingtool-cli
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --locked -p pingtool-gui
       - name: Build and sign both universal binaries
         run: |
+          cargo build --locked --release --workspace --target aarch64-apple-darwin --target x86_64-apple-darwin
           version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
           if [[ $GITHUB_REF == refs/tags/v* ]]; then
             version=${GITHUB_REF_NAME#v}
           fi
-          bash scripts/package-macos.sh "$version" slices/macos-arm64 slices/macos-x86_64 dist
+          bash scripts/package-macos.sh "$version" target/aarch64-apple-darwin/release target/x86_64-apple-darwin/release dist
       - uses: actions/upload-artifact@v4
         with:
           name: package-macos-universal
           path: dist/*
           if-no-files-found: error
+      - name: Test the packaged GUI and CLI
+        run: bash tests/macos/package.sh dist
 
-  verify:
-    name: Verify universal ZIP on ${{ matrix.arch }}
-    needs: package
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: macos-15, arch: arm64 }
-          - { runner: macos-26-intel, arch: x86_64 }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+  intel:
+    name: Test the same ZIP on Intel
+    needs: universal
+    runs-on: macos-26-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -92,5 +60,14 @@ jobs:
           path: dist
       - name: Test the packaged GUI and CLI
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" != 0
+          sw_vers
+          sysctl net.inet6.icmp6.errppslimit
           bash tests/macos/package.sh dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings

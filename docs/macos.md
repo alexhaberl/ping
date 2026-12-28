@@ -2,7 +2,7 @@
 
 The GUI and CLI use the same Rust engine as Linux and Windows. Each executable
 in the archive contains both arm64 and x86_64 code. The build targets macOS
-13. The native CI jobs use macOS 15 on Apple silicon and macOS 26 on Intel.
+13. The native CI jobs use macOS 26 on Apple silicon and Intel.
 The deployment target does not imply testing on every version. See [F046](../.project/features/F046-native-macos-gui-and-cli-with-icmp-datag.md)
 for recorded results.
 
@@ -33,6 +33,10 @@ Intel performance.
 
 1. Confirm that the CLI reports both loopback addresses as UP. The native
    tests cover short and long payloads, hop limits and separate instances.
+   On Darwin, the 500-entry IPv6 test spreads sends over 2.3 s. Both halves
+   of a loopback exchange count towards `net.inet6.icmp6.errppslimit`.
+   All 500 must be UP within 3 s, without losses. The IPv4 load test and
+   the program defaults keep the 1 s interval.
    Verify the TTL and IPv4 DF bit on a controlled test network. Compare the
    ICMP error reason for a rejected target with a silent timeout.
 2. Open the downloaded app from Finder under a standard account. Check the
@@ -50,11 +54,10 @@ Intel performance.
 
 ## Timeout check
 
-On a disposable GitHub-hosted Mac, `tests/macos/timeout.sh` creates a
-temporary loopback alias and a packet filter rule scoped to echo requests
-for that alias. Only the test fixture needs privileges. It verifies
-reachability before and after the drop. Never change a user's firewall
-for this test.
+On a Mac with IP forwarding off, run `bash tests/macos/timeout.sh ./pingtool-cli`.
+The script checks that `127.0.0.77` is unassigned and routed via `lo0`.
+Before and after the load, `127.0.0.1` must answer and `127.0.0.77` must
+time out. The fixture leaves the network configuration and firewall alone.
 
 For a separate controlled LAN peer, verify that it replies, arrange for
 the peer to silently drop echo requests for the test, then restore replies

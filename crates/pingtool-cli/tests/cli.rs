@@ -304,6 +304,13 @@ fn cli_reports_both_loopback_addresses_up() {
 fn loopback_500_hosts_on_ipv6_are_up_within_3_seconds() {
     let mut settings = Settings::default();
     settings.resolve.reverse = false;
+    // Darwin counts both requests and replies on ::1 against the system-wide
+    // ICMPv6 limit, which can be close to 500 packets/s. Spread the 500
+    // initial sends without changing the three-second deadline or the OS.
+    #[cfg(target_os = "macos")]
+    {
+        settings.defaults.interval_ms = 2300;
+    }
     let hosts: Vec<HostConfigWithoutId> = (0..500)
         .map(|_| HostConfigWithoutId::new("::1", &settings.defaults))
         .collect();

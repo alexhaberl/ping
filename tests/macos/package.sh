@@ -3,6 +3,7 @@
 # Usage: bash tests/macos/package.sh DIST_DIR
 set -euo pipefail
 [[ $(uname -s) == Darwin && $(id -u) != 0 && $# == 1 ]]
+tests=$(cd "$(dirname "$0")" && pwd)
 dist=$(cd "$1" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -41,6 +42,7 @@ for run in 1 2 3; do
     "$cli" bench --count 2000 --duration 12 | tee bench
     awk '/^up 2000 of 2000, all up after / && $8 <= 3 { ok=1 } END { exit !ok }' bench
 done
+bash "$tests/timeout.sh" "$cli"
 "$gui" --hosts many.csv --sort rtt --quit-after 6 --screenshot "$work/table.ppm" 2>&1 | tee gui.log
 grep -q 'pingtool stops' gui.log
 test -s "$work/table.ppm"
