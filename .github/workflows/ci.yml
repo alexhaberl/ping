@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/macos-universal]
   pull_request:
 
 permissions:
@@ -12,6 +12,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  macos:
+    uses: ./.github/workflows/macos.yml
+
   check:
     name: fmt, clippy, tests
     runs-on: ubuntu-latest

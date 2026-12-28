@@ -2,8 +2,6 @@ name: macOS
 
 on:
   workflow_call:
-  push:
-    branches: [feat/macos-universal]
 
 permissions:
   contents: read
@@ -22,7 +20,7 @@ jobs:
           - { runner: macos-26, arch: arm64 }
           - { runner: macos-26-intel, arch: x86_64 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,3 +44,53 @@ jobs:
             target/release/pingtool-cli
           if-no-files-found: error
           retention-days: 2
+
+  package:
+    name: Universal ZIP
+    needs: native
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          path: slices
+      - name: Build and sign both universal binaries
+        run: |
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+          fi
+          bash scripts/package-macos.sh "$version" slices/macos-arm64 slices/macos-x86_64 dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-universal
+          path: dist/*
+          if-no-files-found: error
+
+  verify:
+    name: Verify universal ZIP on ${{ matrix.arch }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, arch: arm64 }
+          - { runner: macos-26-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-macos-universal
+          path: dist
+      - name: Test the packaged GUI and CLI
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          bash tests/macos/package.sh dist
+      - name: Check timeouts and shutdown on loopback
+        run: |
+          ditto -x -k dist/*.zip extracted
+          bash tests/macos/timeout.sh extracted/*/pingtool-cli

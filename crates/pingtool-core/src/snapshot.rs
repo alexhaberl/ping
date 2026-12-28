@@ -69,6 +69,14 @@ pub struct Diag {
     pub send_again: u64,
     /// Probes that wait for a reply or for the end of the time for late replies.
     pub outstanding: u32,
+    /// Requests that have neither completed nor timed out.
+    pub active: u32,
+    /// Largest number of requests active at the same time.
+    pub peak_active: u32,
+    /// Largest number of expired requests retained to recognize late replies.
+    pub peak_retained: u32,
+    /// Requests that the operating system did not accept.
+    pub send_errors: u64,
     /// Histogram of the difference between the send time and the planned time, since the
     /// start of the engine. Bucket `i` counts the sends with a difference from `i * 100 us`
     /// to less than `(i + 1) * 100 us`. The last bucket also counts all larger differences.
@@ -85,6 +93,10 @@ impl Default for Diag {
             clock_step: 0,
             send_again: 0,
             outstanding: 0,
+            active: 0,
+            peak_active: 0,
+            peak_retained: 0,
+            send_errors: 0,
             send_dev: [0; SEND_DEV_BUCKETS],
         }
     }

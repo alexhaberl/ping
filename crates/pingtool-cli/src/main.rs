@@ -66,6 +66,9 @@ struct RunArgs {
     /// Stop after this time in seconds.
     #[arg(long, value_name = "S")]
     duration: Option<f64>,
+    /// Print final load and shutdown measurements on stderr for integration tests.
+    #[arg(long, hide = true)]
+    diagnostics: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -208,6 +211,7 @@ fn run(args: &RunArgs) -> u8 {
     eprintln!("{}", engine.backend_info());
 
     let start = Instant::now();
+    let cpu_start = args.diagnostics.then(|| resources().0);
     let mut next_table = start + Duration::from_secs(1);
     let mut last_event = 0;
     let mut out = String::new();
@@ -235,7 +239,36 @@ fn run(args: &RunArgs) -> u8 {
             break;
         }
     }
-    engine.shutdown();
+    if let Some(cpu_start) = cpu_start {
+        let snapshot = engine.snapshot();
+        let elapsed = start.elapsed().as_secs_f64();
+        let (cpu, rss) = resources();
+        let shutdown = Instant::now();
+        engine.shutdown();
+        let shutdown_ms = shutdown.elapsed().as_secs_f64() * 1000.0;
+        let d = &snapshot.diag;
+        let no_reply = snapshot
+            .rows
+            .iter()
+            .filter(|row| row.state == State::Down && row.reason.as_deref() == Some("no reply"))
+            .count();
+        let lost: u64 = snapshot.rows.iter().map(|row| row.lost).sum();
+        let received: u64 = snapshot.rows.iter().map(|row| row.received).sum();
+        eprintln!(
+            "hosts={} up={} down_no_reply={} received={received} lost={lost} peak_active={} peak_retained={} send_errors={} retries={} p99_us={} cpu_pct={:.2} peak_rss_bytes={rss} shutdown_ms={shutdown_ms:.3}",
+            snapshot.rows.len(),
+            snapshot.counts[State::Up.index()],
+            no_reply,
+            d.peak_active,
+            d.peak_retained,
+            d.send_errors,
+            d.send_again,
+            d.send_dev_percentile_us(99.0).unwrap_or_default(),
+            (cpu - cpu_start) * 100.0 / elapsed.max(f64::EPSILON),
+        );
+    } else {
+        engine.shutdown();
+    }
     EXIT_OK
 }
 

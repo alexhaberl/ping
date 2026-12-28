@@ -76,14 +76,20 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  package-macos:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/macos.yml
+
   release:
     name: release
-    needs: [package, package-windows]
+    needs: [package, package-windows, package-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: package-*
           merge-multiple: true
       - name: Make the release with the packages
         env:

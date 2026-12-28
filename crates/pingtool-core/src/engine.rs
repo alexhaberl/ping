@@ -653,6 +653,9 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 let Some(probe) = self.probes.remove(&key) else {
                     return;
                 };
+                if !probe.timed_out {
+                    self.diag.active -= 1;
+                }
                 // The host is gone, or it has a new epoch after a pause, an edit, or a reset.
                 let Some(host) = self.hosts.get_mut(&probe.host) else {
                     return;
@@ -698,6 +701,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 probe.timed_out = true;
                 probe.deadline = now + LATE_GRACE;
                 let (id, epoch, deadline) = (probe.host, probe.epoch, probe.deadline);
+                self.retain_for_late_reply();
                 self.scheduler.add_timeout(deadline, dst, seq);
                 if self.hosts.get(&id).is_none_or(|host| host.epoch != epoch) {
                     return;
@@ -709,6 +713,12 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 self.complete(id, Outcome::Lost(reason), now, wall_ms);
             }
         }
+    }
+
+    fn retain_for_late_reply(&mut self) {
+        self.diag.active -= 1;
+        let retained = self.probes.len() as u32 - self.diag.active;
+        self.diag.peak_retained = self.diag.peak_retained.max(retained);
     }
 
     fn on_timeout(&mut self, due: DueTimeout, now: Instant, wall_ms: u64) {
@@ -728,6 +738,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
         probe.timed_out = true;
         probe.deadline = due.deadline + LATE_GRACE;
         let (id, epoch, deadline) = (probe.host, probe.epoch, probe.deadline);
+        self.retain_for_late_reply();
         self.scheduler.add_timeout(deadline, due.addr, due.seq);
         if self.hosts.get(&id).is_none_or(|host| host.epoch != epoch) {
             return;
@@ -817,7 +828,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 let bucket = (dev.as_micros() as u64 / SEND_DEV_BUCKET_US) as usize;
                 self.diag.send_dev[bucket.min(SEND_DEV_BUCKETS - 1)] += 1;
                 // An old probe with this key had 64 newer probes. Its reply is not expected.
-                self.probes.insert(
+                let previous = self.probes.insert(
                     (addr, seq),
                     Probe {
                         host: due.id,
@@ -828,6 +839,10 @@ impl<B: Backend, C: Clock> Core<B, C> {
                         timed_out: false,
                     },
                 );
+                if previous.is_none_or(|probe| probe.timed_out) {
+                    self.diag.active += 1;
+                    self.diag.peak_active = self.diag.peak_active.max(self.diag.active);
+                }
                 self.scheduler.add_timeout(deadline, addr, seq);
             }
             SendOutcome::Again => {
@@ -835,6 +850,7 @@ impl<B: Backend, C: Clock> Core<B, C> {
                 self.retry_sends.push(due);
             }
             SendOutcome::Failed(reason) => {
+                self.diag.send_errors += 1;
                 host.stats.record_sent();
                 self.sends += 1;
                 self.complete(due.id, Outcome::Lost(reason), now, wall_ms);

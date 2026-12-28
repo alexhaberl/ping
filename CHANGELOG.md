@@ -5,6 +5,10 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Native macOS GUI and CLI for Apple silicon and Intel. Both use unprivileged ICMP datagram sockets for IPv4 and IPv6. The universal ZIP includes the app with its Dock icon, the CLI and documentation. A SHA-256 file accompanies the download.
+
 ## [0.2.3] - 2026-12-04
 
 ### Fixed
