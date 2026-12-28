@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "../../packaging/windows-icon.rs"
 
 [dependencies]
 pingtool-core.workspace = true
@@ -17,6 +18,9 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
 
 [lints]
 workspace = true

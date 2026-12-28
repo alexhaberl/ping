@@ -5,6 +5,10 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- `pingtool.exe` and `pingtool-cli.exe` include the application icon for File Explorer and pinned taskbar shortcuts on Windows.
+
 ## [0.2.3] - 2026-12-04
 
 ### Fixed
