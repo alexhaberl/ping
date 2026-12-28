@@ -44,11 +44,15 @@ extracting it. Replace `VERSION` with the version in the filename.
     shasum -a 256 -c pingtool-VERSION-macos-universal.zip.sha256
     ditto -x -k pingtool-VERSION-macos-universal.zip .
     cd pingtool-VERSION-macos-universal
-    open pingtool.app
+    mkdir -p ~/Applications
+    open -R pingtool.app
     printf '127.0.0.1,ipv4\n::1,ipv6\n' > loopback.csv
     ./pingtool-cli run --hosts loopback.csv --format jsonl --duration 3
 
-Both addresses should report `UP`. You can also launch the app from Finder.
+Both addresses should report `UP`. In Finder, move `pingtool.app` to your
+user's `Applications` folder (`~/Applications`) and open it there. Launching
+from a temporary directory can prevent macOS from identifying the app for
+local network access, even if the CLI works.
 If macOS asks for local network access, allow it for the program you use to
 monitor devices on your LAN. Check **Privacy & Security > Local Network** if
 loopback works but your LAN hosts do not.

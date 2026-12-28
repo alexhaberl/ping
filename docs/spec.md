@@ -13,7 +13,7 @@ The name `pingtool` is a placeholder. Change it in the first commit if necessary
 - Monitor 2000 hosts at a 1 s interval on one machine, with a responsive GUI.
 - Show the state of each host with a text, a shape, and a color.
 - Measure the round-trip time (RTT) with sub-millisecond resolution on Linux.
-- Run on Linux (x86_64 and aarch64) Windows (x86_64) and macOS (Apple silicon and Intel) with the same GUI and engine code.
+- Run on Linux (x86_64 and aarch64), Windows (x86_64) and macOS (Apple silicon and Intel) with the same GUI and engine code.
 - Ship one binary per platform with no runtime to install.
 
 ### 1.2 In scope

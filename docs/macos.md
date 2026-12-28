@@ -39,7 +39,8 @@ Intel performance.
    the program defaults keep the 1 s interval.
    Verify the TTL and IPv4 DF bit on a controlled test network. Compare the
    ICMP error reason for a rejected target with a silent timeout.
-2. Open the downloaded app from Finder under a standard account. Check the
+2. Move the downloaded app to `~/Applications` and open it from Finder
+   under a standard account. Check the
    Dock icon, local network prompt if shown, and one permitted LAN host in
    both interfaces. Follow the [download notes](../README.md#macos).
 3. Import a host list, pause and resume, sort by RTT, export and reopen it.

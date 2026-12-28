@@ -47,3 +47,8 @@ bash "$tests/timeout.sh" "$cli"
 grep -q 'pingtool stops' gui.log
 test -s "$work/table.ppm"
 test "$(head -n 1 "$work/table.ppm")" = P6
+# The first transition can occur before the first frame. Check each ID,
+# including one that would already have left the 1000-event UI history.
+awk -F, '$3 == "127.0.0.1" && $4 == "PENDING" && $5 == "UP" { up[$2]++ }
+         END { for (i=1; i<=2000; i++) if (up[i] != 1) exit 1 }' \
+    "$HOME/Library/Application Support/pingtool"/events-*.csv
