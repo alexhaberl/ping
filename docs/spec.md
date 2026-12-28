@@ -12,7 +12,7 @@ The name `pingtool` is a placeholder. Change it in the first commit if necessary
 
 - Monitor 2000 hosts at a 1 s interval on one machine, with a responsive GUI.
 - Show the state of each host with a text, a shape, and a color.
-- Measure the round-trip time (RTT) with sub-millisecond resolution on Linux.
+- Measure the round-trip time (RTT) with sub-millisecond resolution on Linux and macOS.
 - Run on Linux (x86_64 and aarch64), Windows (x86_64) and macOS (Apple silicon and Intel) with the same GUI and engine code.
 - Ship one binary per platform with no runtime to install.
 
@@ -853,6 +853,8 @@ The engine takes a `Clock` trait and a `Backend` trait, so these tests use fakes
 ### 10.2 Integration tests
 
 - Loopback: 2000 hosts `127.0.0.1` to `127.0.7.208`. Linux answers ICMP for all of `127.0.0.0/8`. On macOS use 2000 entries on `127.0.0.1`. All hosts must be `UP` within 3 s.
+- On macOS, test 500 entries on `::1` over a 2.3 s interval to stay below the ICMPv6 rate limit. Require all 500 UP within 3 s without loss.
+- Test the same [universal ZIP](macos.md) on both architectures. Verify the checksum, architectures, signatures, GUI rendering, initial CSV events and CLI loopback results. All 2000 entries on the silent loopback target must reach `DOWN` with reason `no reply` and no send errors.
 - Loss and delay: `tests/netns/` scripts create a user and network namespace with `unshare -rn`, add a veth pair, and set `tc qdisc ... netem loss 10% delay 20ms`.
   Inside the namespace, write `0 2147483647` to `/proc/sys/net/ipv4/ping_group_range`.
   The kernel module `sch_netem` must be loaded.
@@ -878,6 +880,10 @@ The Windows x64 release build reached 2,000 loopback hosts in 1.01 s with a 1 s 
 p99 send deviation at most 1.7 ms, and a median of 15.3% of one CPU core across three
 12-second runs as a standard user.
 
+The [macOS measurements](macos.md#native-results) cover Apple silicon and Intel.
+The functional checks passed on both. CPU exceeded the 5% goal and some runs
+exceeded the p99 send deviation target.
+
 ## 11. Milestones
 
 Each milestone ends with its acceptance checks green in CI.
@@ -897,11 +903,12 @@ Each milestone ends with its acceptance checks green in CI.
 
 | Decision | Reason |
 |---|---|
-| One engine thread, no locks on host state | 2000 probes per second need about 1 % of one core. Locks and tasks add cost and races without a gain. |
+| One engine thread, no locks on host state | One thread owns the host state and schedules probes without locking each host. CPU use varies by backend. |
 | Snapshot pull at 4 Hz, no event per ping | A human cannot read faster updates. The GUI cost stays constant with the host count. |
-| Kernel receive timestamps on Linux | A slow loop or a slow GUI frame does not change the RTT. |
-| One socket per `(family, ttl, df)` | TTL and DF are socket options. Per-host sockets do not scale to 2000 hosts. |
-| Unprivileged datagram ICMP socket first | No root and no capability on most current distributions. |
+| Kernel receive timestamps on Linux and macOS | A slow loop or a slow GUI frame does not change the RTT. |
+| One socket per `(family, ttl, df)` on Linux | TTL and DF are socket options. Per-host sockets do not scale to 2000 hosts. |
+| One datagram socket per family on macOS | Darwin can deliver the same reply to multiple sockets. The engine serializes changes to TTL and DF before sending. |
+| Unprivileged datagram ICMP socket first on Linux | No root and no capability on most current distributions. |
 | ICMP helper API on Windows | Raw sockets on Windows need administrator rights. |
 | `dns-lookup` with a thread pool, not a pure Rust resolver | The system resolver honors `/etc/hosts`, NSS, and the Windows name resolution. No async runtime is necessary. |
 | glibc GUI binary, musl CLI binary | A static musl binary cannot load the OpenGL driver of the system. |

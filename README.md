@@ -33,35 +33,37 @@ Both addresses should report a transition to `UP`.
 
 ### macOS
 
-Use `pingtool-VERSION-macos-universal.zip` for both Apple silicon and Intel.
-The ZIP contains `pingtool.app` and `pingtool-cli`. Each runs natively and uses
-ICMP datagram sockets with a normal user account. The build targets macOS 13
-or later. See [macOS tests](docs/macos.md) for the systems checked.
+The universal ZIP contains `pingtool.app` and `pingtool-cli`. Both run natively
+on Apple silicon and Intel using ICMP datagram sockets without `sudo`.
+The deployment target is macOS 13. Both architectures were tested on macOS 26.
 
-Download the matching `.sha256` file and check the archive in Terminal before
-extracting it. Replace `VERSION` with the version in the filename.
+The app and CLI are signed ad hoc, without a Developer ID or Apple notarization.
+Gatekeeper may block the first launch of either program. A checksum verifies
+file integrity but does not identify the publisher. Only proceed if you trust
+the source and your organization's policy permits it. See
+[Apple's instructions for opening downloaded apps](https://support.apple.com/102445).
 
-    shasum -a 256 -c pingtool-VERSION-macos-universal.zip.sha256
-    ditto -x -k pingtool-VERSION-macos-universal.zip .
+Download `pingtool-VERSION-macos-universal.zip` and its `.sha256` file from the
+same release. In Terminal, go to the download directory and replace `VERSION`
+with the version in the filename. Extract the ZIP only if verification succeeds.
+
+    shasum -a 256 -c pingtool-VERSION-macos-universal.zip.sha256 &&
+        ditto -x -k pingtool-VERSION-macos-universal.zip .
+
+In Finder, move `pingtool.app` from the extracted folder to `~/Applications`
+(create the folder if needed) and open it there. Launching from a temporary
+directory can prevent macOS from identifying the app for local network access,
+even if the CLI works. If macOS asks for access, allow it to monitor devices
+on your LAN.
+
+To test the CLI, run these commands from the download directory.
+
     cd pingtool-VERSION-macos-universal
-    mkdir -p ~/Applications
-    open -R pingtool.app
     printf '127.0.0.1,ipv4\n::1,ipv6\n' > loopback.csv
     ./pingtool-cli run --hosts loopback.csv --format jsonl --duration 3
 
-Both addresses should report `UP`. In Finder, move `pingtool.app` to your
-user's `Applications` folder (`~/Applications`) and open it there. Launching
-from a temporary directory can prevent macOS from identifying the app for
-local network access, even if the CLI works.
-If macOS asks for local network access, allow it for the program you use to
-monitor devices on your LAN. Check **Privacy & Security > Local Network** if
-loopback works but your LAN hosts do not.
-
-The app and CLI are ad hoc signed, without a Developer ID or Apple notarization.
-Gatekeeper may block the first launch of either downloaded program. A checksum
-checks the file contents and does not establish who built it. Only proceed if
-you trust the source and your organization's policy permits it. See
-[Apple's instructions for opening downloaded apps](https://support.apple.com/102445).
+Both addresses should report `UP`. If loopback works but your LAN hosts do
+not, check **System Settings > Privacy & Security > Local Network**.
 
 ### Linux
 
@@ -368,7 +370,7 @@ Start the GUI with a host list for this session only:
 
     $ pingtool --hosts hosts.csv
 
-Measure the engine with 2000 addresses for 20 s:
+Measure the engine with 2000 loopback entries for 20 s:
 
     $ pingtool-cli bench --count 2000 --duration 20
 
@@ -377,7 +379,8 @@ Measure the engine with 2000 addresses for 20 s:
 - pingtool does not support IPv6 link-local addresses (`fe80::/10`), because they need an interface. It reports them as an error.
 - Linux sends about 1 ICMP error for each second to one host. With many unreachable hosts behind one router, some probes get no error. These probes show "no reply" instead of the ICMP text. The state is `DOWN` in both cases.
 - After a "Frag needed and DF set" error, Linux knows the smaller path MTU. The next probes with DF then fail locally with "Frag needed and DF set (local)".
-- On Linux, RTT comes from the kernel receive timestamp. A step of the system clock can affect RTT. pingtool drops an RTT below 0 or above 60 s.
+- macOS limits ICMPv6 traffic. At high rates, even `::1` can lose replies because requests and replies both count toward the limit.
+- On Linux and macOS, pingtool uses the kernel receive timestamp for RTT when available. A step of the system clock can affect RTT. pingtool drops an RTT below 0 or above 60 s.
 - On Windows, the ICMP Helper API reports RTT in whole milliseconds. An RTT reported as zero appears as `<1` in the host table. IPv6 reply hop limit is unavailable, and ICMP error details depend on the status returned by Windows.
 
 ## Build

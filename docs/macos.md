@@ -3,8 +3,32 @@
 The GUI and CLI use the same Rust engine as Linux and Windows. Each executable
 in the archive contains both arm64 and x86_64 code. The build targets macOS
 13. The native CI jobs use macOS 26 on Apple silicon and Intel.
-The deployment target does not imply testing on every version. See [F046](../.project/features/F046-native-macos-gui-and-cli-with-icmp-datag.md)
-for recorded results.
+The deployment target does not imply testing on every version.
+
+## Native results
+
+[CI on fd177b0](https://github.com/alexhaberl/ping/actions/runs/52311677202)
+tested one universal ZIP on two macOS 26.7.3 runners. Both verified the same
+SHA-256, both executable architectures and the ad hoc signatures. The packaged
+GUI rendered the RTT-sorted table and wrote all 2000 initial UP events to CSV.
+The CLI reported both `127.0.0.1` and `::1` UP.
+
+| Native check | Apple silicon | Intel |
+|---|---:|---:|
+| Workspace tests passed | 293 | 293 |
+| Time until all 2000 entries were UP | 1.10-1.12 s | 1.04-1.11 s |
+| Median CPU, percent of one core | 8.8% | 17.3% |
+| Peak RSS in the reply runs | 9.4 MB | 9.3 MB |
+| Entries DOWN with `no reply` after 40 s | 2000 | 2000 |
+| Peak active requests during timeouts | 2225 | 2087 |
+| Engine shutdown during timeouts | 0.907 ms | 3.406 ms |
+
+The reply measurements cover three 12 s runs per runner with a 1 s interval
+and no reported loss. Both exceeded the 5% CPU goal. Some runs also exceeded
+the 2 ms target for p99 send deviation. The GUI averaged under 3 ms per frame
+on both runners, with two frames over 8 ms on each. These measurements depend
+on the runner. [F046](../.project/features/F046-native-macos-gui-and-cli-with-icmp-datag.md)
+also records a physical Intel Mac test and the ZIP checksum from CI.
 
 ## Build on a Mac
 
@@ -23,11 +47,13 @@ bash scripts/package-macos.sh "$version" target/aarch64-apple-darwin/release \
 bash tests/macos/package.sh dist
 ```
 
-Use a directory containing just the ZIP under test and its checksum for
-the package check. Run it in a graphical login session. To test both slices,
-run the same ZIP on an Intel Mac and an Apple silicon Mac. Compare SHA-256
-values. Running the Intel slice under translation does not measure native
-Intel performance.
+Run the package check in a graphical login session with IP forwarding off.
+It includes the [timeout check](#timeout-check) and uses a temporary home
+directory for settings and logs. To check the second architecture, copy
+the ZIP and its checksum to an otherwise empty `dist/` on the other Mac.
+From the same source revision, run `bash tests/macos/package.sh dist` there
+and compare the printed SHA-256 values. Running the Intel slice under
+translation does not measure native Intel performance.
 
 ## Native checks
 
@@ -40,9 +66,9 @@ Intel performance.
    Verify the TTL and IPv4 DF bit on a controlled test network. Compare the
    ICMP error reason for a rejected target with a silent timeout.
 2. Move the downloaded app to `~/Applications` and open it from Finder
-   under a standard account. Check the
-   Dock icon, local network prompt if shown, and one permitted LAN host in
-   both interfaces. Follow the [download notes](../README.md#macos).
+   under a standard account. Check the Dock icon, local network prompt if
+   shown, and one permitted LAN host in both interfaces. Follow the
+   [download notes](../README.md#macos).
 3. Import a host list, pause and resume, sort by RTT, export and reopen it.
    Restart without `--hosts` and check that the host list persists. Compare
    the local timestamps and state transitions with the event CSV in
@@ -55,14 +81,17 @@ Intel performance.
 
 ## Timeout check
 
-On a Mac with IP forwarding off, run `bash tests/macos/timeout.sh ./pingtool-cli`.
+To run this check separately from the repository root, use
+`bash tests/macos/timeout.sh target/release/pingtool-cli` after a native
+`cargo build --locked --release -p pingtool-cli`. IP forwarding must be off.
 The script checks that `127.0.0.77` is unassigned and routed via `lo0`.
 Before and after the load, `127.0.0.1` must answer and `127.0.0.77` must
 time out. The fixture leaves the network configuration and firewall alone.
 
 For a separate controlled LAN peer, verify that it replies, arrange for
 the peer to silently drop echo requests for the test, then restore replies
-and check reachability again. Use the peer's assigned address in `TARGET`.
+and check reachability again. In the extracted directory, set `TARGET` to
+the peer's assigned address and run the following commands.
 
 ```sh
 awk -v ip="$TARGET" 'BEGIN { for (i=1; i<=2000; i++) print ip ",timeout-" i }' > timeout.csv
