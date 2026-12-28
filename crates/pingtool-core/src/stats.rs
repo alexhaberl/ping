@@ -162,7 +162,10 @@ impl HostStats {
             completed += 1;
             lost += u32::from(sample.rtt_us.is_none());
         }
-        (completed > 0).then(|| lost as f32 * 100.0 / completed as f32)
+        if completed == 0 {
+            return None;
+        }
+        Some(lost as f32 * 100.0 / completed as f32)
     }
 
     /// Returns the jitter estimate of RFC 3550 in microseconds.
