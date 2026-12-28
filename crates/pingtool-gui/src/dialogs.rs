@@ -312,234 +312,6 @@ pub fn start_error(ui: &mut Ui, error: &StartError, exe: &str) -> StartErrorActi
     action
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn privilege_text_is_that_of_the_specification() {
-        let text = privilege_text("/opt/pingtool/pingtool");
-        assert!(text.starts_with("pingtool cannot open an ICMP socket.\n"));
-        assert!(text.contains(
-            "\n  echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-ping-group.conf\n"
-        ));
-        assert!(text.contains("\n  sudo sysctl --system\n"));
-        assert!(text.ends_with("\n  sudo setcap cap_net_raw+ep /opt/pingtool/pingtool\n"));
-    }
-
-    #[test]
-    fn add_dialog_counts_the_hosts_and_adds_the_label() {
-        let mut dialog = AddDialog::new();
-        dialog.open(&HostDefaults::default());
-        dialog.text = "192.0.2.0/28\n192.0.2.1\nfw01.cyberdyne.example,core\n192.0.2.300\n".into();
-        dialog.label = "lab".into();
-        dialog.values.interval_ms = 500;
-        let parsed = dialog.parse().clone();
-        assert_eq!(parsed.hosts.len(), 15);
-        assert_eq!(parsed.duplicates, 1);
-        assert_eq!(parsed.errors.len(), 1);
-        assert_eq!(parsed.errors[0].line, 4);
-        assert_eq!(parsed.hosts[0].label.as_deref(), Some("lab"));
-        assert_eq!(parsed.hosts[14].label.as_deref(), Some("core"));
-        assert!(parsed.hosts.iter().all(|h| h.interval_ms == 500));
-    }
-
-    fn rows(count: u64) -> Vec<pingtool_core::RowSnapshot> {
-        use pingtool_core::snapshot::{HostConfigView, SPARK_LEN};
-        (0..count)
-            .map(|i| pingtool_core::RowSnapshot {
-                id: pingtool_core::HostId(i),
-                target: format!("192.0.2.{i}").into(),
-                label: None,
-                addr: None,
-                rev_name: None,
-                state: pingtool_core::State::Up,
-                state_since: std::time::UNIX_EPOCH,
-                reason: None,
-                last_rtt_us: None,
-                avg10_us: None,
-                min_us: None,
-                max_us: None,
-                avg_us: None,
-                jitter_us: None,
-                loss_pct: None,
-                sent: 0,
-                received: 0,
-                lost: 0,
-                late: 0,
-                reply_ttl: None,
-                spark: [None; SPARK_LEN],
-                spark_len: 0,
-                config: HostConfigView {
-                    interval_ms: 500 + 100 * (i as u32 % 3),
-                    timeout_ms: 800 + (i as u32 % 2) * 100,
-                    payload_len: 32,
-                    ttl: 64,
-                    dont_fragment: false,
-                    paused: false,
-                    family: Family::Any,
-                },
-                last_result_age_ms: 0,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn edit_of_mixed_hosts_changes_only_the_edited_field() {
-        let rows = rows(100);
-        let refs: Vec<_> = rows.iter().collect();
-        let mut dialog = EditDialog::default();
-        dialog.open(&refs);
-        let interval = dialog.interval.as_mut().unwrap();
-        assert!(interval.mixed, "the intervals differ");
-        assert!(dialog.timeout.as_ref().unwrap().mixed);
-        assert!(!dialog.ttl.as_ref().unwrap().mixed, "all TTLs are 64");
-        assert_eq!(dialog.patch(), Ok(pingtool_core::HostPatch::default()));
-
-        let interval = dialog.interval.as_mut().unwrap();
-        interval.edited = true;
-        interval.value = "250".into();
-        let patch = dialog.patch().unwrap();
-        assert_eq!(
-            patch,
-            pingtool_core::HostPatch {
-                interval_ms: Some(250),
-                ..Default::default()
-            }
-        );
-    }
-
-    #[test]
-    fn edit_dialog_names_the_limit_in_the_error() {
-        let rows = rows(1);
-        let mut dialog = EditDialog::default();
-        dialog.open(&[&rows[0]]);
-        for (field, text, error) in [
-            ("interval", "50", "Interval must be from 100 to 3600000 ms."),
-            ("timeout", "abc", "Timeout must be from 50 to 30000 ms."),
-            ("ttl", "0", "TTL must be from 1 to 255."),
-        ] {
-            let mut d = EditDialog::default();
-            d.open(&[&rows[0]]);
-            let target = match field {
-                "interval" => d.interval.as_mut(),
-                "timeout" => d.timeout.as_mut(),
-                _ => d.ttl.as_mut(),
-            }
-            .unwrap();
-            target.edited = true;
-            target.value = text.into();
-            assert_eq!(d.patch(), Err(vec![error.to_owned()]));
-        }
-        let label = dialog.label.as_mut().unwrap();
-        label.edited = true;
-        label.value = "  ".into();
-        assert_eq!(
-            dialog.patch().unwrap().label,
-            Some(None),
-            "an empty label removes it"
-        );
-    }
-
-    #[test]
-    fn settings_dialog_uses_the_limits_of_the_settings() {
-        let mut dialog = SettingsDialog::default();
-        dialog.open(&Settings::default());
-        assert_eq!(dialog.settings(), Ok(Settings::default()));
-        let set = |dialog: &mut SettingsDialog, key: &str, text: &str| {
-            dialog
-                .numbers
-                .iter_mut()
-                .find(|(k, _, _)| *k == key)
-                .unwrap()
-                .2 = text.into();
-        };
-        set(&mut dialog, "state.down_after", "0");
-        assert_eq!(
-            dialog.settings(),
-            Err(vec![
-                "DOWN after was 0. It must be from 1 to 1000.".to_owned()
-            ])
-        );
-        set(&mut dialog, "state.down_after", "x");
-        assert_eq!(
-            dialog.settings(),
-            Err(vec!["DOWN after: \"x\" is not a number.".to_owned()])
-        );
-        set(&mut dialog, "state.down_after", " 5 ");
-        set(&mut dialog, "state.rtt_warn_ms", "150.5");
-        let settings = dialog.settings().unwrap();
-        assert_eq!(settings.state.down_after, 5);
-        assert_eq!(settings.state.rtt_warn_ms, 150.5);
-        assert_eq!(NUMBER_KEYS.len(), dialog.numbers.len());
-    }
-
-    #[test]
-    fn settings_dialog_shows_the_sections_in_order() {
-        let mut dialog = SettingsDialog::default();
-        dialog.open(&Settings::default());
-        let ctx = egui::Context::default();
-        let mut text = String::new();
-        for _ in 0..2 {
-            // The body without the scroll area, so that all sections are drawn.
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                dialog.body(ui, false);
-            });
-            output.textures_delta.clear();
-            text = format!("{:?}", output.shapes);
-        }
-        let mut last = 0;
-        for section in SECTIONS {
-            let at = text
-                .find(section)
-                .unwrap_or_else(|| panic!("{section} is missing"));
-            assert!(at > last, "{section} is out of order");
-            last = at;
-        }
-        for field in &NUMBER_KEYS {
-            assert!(
-                !field.help.is_empty() && !field.unit.is_empty(),
-                "{}",
-                field.key
-            );
-        }
-        assert!(
-            !text.contains("defaults.timeout_ms"),
-            "no key without debug"
-        );
-    }
-
-    #[test]
-    fn settings_dialog_applies_only_a_change_and_restores_defaults() {
-        let mut settings = Settings::default();
-        settings.state.down_after = 7;
-        settings.ui.columns = vec!["state".into(), "target".into()];
-        settings.ui.column_widths.insert("target".into(), 180.0);
-        let mut dialog = SettingsDialog::default();
-        dialog.open(&settings);
-        assert_eq!(
-            dialog.settings().as_ref(),
-            Ok(&dialog.opened),
-            "no change yet"
-        );
-        dialog.restore_defaults();
-        let restored = dialog.settings().unwrap();
-        assert_eq!(
-            restored.state.down_after,
-            Settings::default().state.down_after
-        );
-        assert_eq!(restored.ui.columns, settings.ui.columns, "the columns stay");
-        assert_eq!(restored.ui.column_widths, settings.ui.column_widths);
-        assert_ne!(restored, dialog.opened);
-    }
-
-    #[test]
-    fn current_exe_is_an_absolute_path() {
-        assert!(std::path::Path::new(&current_exe()).is_absolute());
-    }
-}
-
 /// Returns the number in `text`, or an error that names the field and its limits.
 fn parse_number<T>(name: &str, text: &str, min: T, max: T, unit: &str) -> Result<T, String>
 where
@@ -1297,5 +1069,233 @@ impl SettingsDialog {
             ui.checkbox(&mut self.base.log.csv, "Write events-YYYY-MM-DD.csv");
             ui.end_row();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn privilege_text_is_that_of_the_specification() {
+        let text = privilege_text("/opt/pingtool/pingtool");
+        assert!(text.starts_with("pingtool cannot open an ICMP socket.\n"));
+        assert!(text.contains(
+            "\n  echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-ping-group.conf\n"
+        ));
+        assert!(text.contains("\n  sudo sysctl --system\n"));
+        assert!(text.ends_with("\n  sudo setcap cap_net_raw+ep /opt/pingtool/pingtool\n"));
+    }
+
+    #[test]
+    fn add_dialog_counts_the_hosts_and_adds_the_label() {
+        let mut dialog = AddDialog::new();
+        dialog.open(&HostDefaults::default());
+        dialog.text = "192.0.2.0/28\n192.0.2.1\nfw01.cyberdyne.example,core\n192.0.2.300\n".into();
+        dialog.label = "lab".into();
+        dialog.values.interval_ms = 500;
+        let parsed = dialog.parse().clone();
+        assert_eq!(parsed.hosts.len(), 15);
+        assert_eq!(parsed.duplicates, 1);
+        assert_eq!(parsed.errors.len(), 1);
+        assert_eq!(parsed.errors[0].line, 4);
+        assert_eq!(parsed.hosts[0].label.as_deref(), Some("lab"));
+        assert_eq!(parsed.hosts[14].label.as_deref(), Some("core"));
+        assert!(parsed.hosts.iter().all(|h| h.interval_ms == 500));
+    }
+
+    fn rows(count: u64) -> Vec<pingtool_core::RowSnapshot> {
+        use pingtool_core::snapshot::{HostConfigView, SPARK_LEN};
+        (0..count)
+            .map(|i| pingtool_core::RowSnapshot {
+                id: pingtool_core::HostId(i),
+                target: format!("192.0.2.{i}").into(),
+                label: None,
+                addr: None,
+                rev_name: None,
+                state: pingtool_core::State::Up,
+                state_since: std::time::UNIX_EPOCH,
+                reason: None,
+                last_rtt_us: None,
+                avg10_us: None,
+                min_us: None,
+                max_us: None,
+                avg_us: None,
+                jitter_us: None,
+                loss_pct: None,
+                sent: 0,
+                received: 0,
+                lost: 0,
+                late: 0,
+                reply_ttl: None,
+                spark: [None; SPARK_LEN],
+                spark_len: 0,
+                config: HostConfigView {
+                    interval_ms: 500 + 100 * (i as u32 % 3),
+                    timeout_ms: 800 + (i as u32 % 2) * 100,
+                    payload_len: 32,
+                    ttl: 64,
+                    dont_fragment: false,
+                    paused: false,
+                    family: Family::Any,
+                },
+                last_result_age_ms: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn edit_of_mixed_hosts_changes_only_the_edited_field() {
+        let rows = rows(100);
+        let refs: Vec<_> = rows.iter().collect();
+        let mut dialog = EditDialog::default();
+        dialog.open(&refs);
+        let interval = dialog.interval.as_mut().unwrap();
+        assert!(interval.mixed, "the intervals differ");
+        assert!(dialog.timeout.as_ref().unwrap().mixed);
+        assert!(!dialog.ttl.as_ref().unwrap().mixed, "all TTLs are 64");
+        assert_eq!(dialog.patch(), Ok(pingtool_core::HostPatch::default()));
+
+        let interval = dialog.interval.as_mut().unwrap();
+        interval.edited = true;
+        interval.value = "250".into();
+        let patch = dialog.patch().unwrap();
+        assert_eq!(
+            patch,
+            pingtool_core::HostPatch {
+                interval_ms: Some(250),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn edit_dialog_names_the_limit_in_the_error() {
+        let rows = rows(1);
+        let mut dialog = EditDialog::default();
+        dialog.open(&[&rows[0]]);
+        for (field, text, error) in [
+            ("interval", "50", "Interval must be from 100 to 3600000 ms."),
+            ("timeout", "abc", "Timeout must be from 50 to 30000 ms."),
+            ("ttl", "0", "TTL must be from 1 to 255."),
+        ] {
+            let mut d = EditDialog::default();
+            d.open(&[&rows[0]]);
+            let target = match field {
+                "interval" => d.interval.as_mut(),
+                "timeout" => d.timeout.as_mut(),
+                _ => d.ttl.as_mut(),
+            }
+            .unwrap();
+            target.edited = true;
+            target.value = text.into();
+            assert_eq!(d.patch(), Err(vec![error.to_owned()]));
+        }
+        let label = dialog.label.as_mut().unwrap();
+        label.edited = true;
+        label.value = "  ".into();
+        assert_eq!(
+            dialog.patch().unwrap().label,
+            Some(None),
+            "an empty label removes it"
+        );
+    }
+
+    #[test]
+    fn settings_dialog_uses_the_limits_of_the_settings() {
+        let mut dialog = SettingsDialog::default();
+        dialog.open(&Settings::default());
+        assert_eq!(dialog.settings(), Ok(Settings::default()));
+        let set = |dialog: &mut SettingsDialog, key: &str, text: &str| {
+            dialog
+                .numbers
+                .iter_mut()
+                .find(|(k, _, _)| *k == key)
+                .unwrap()
+                .2 = text.into();
+        };
+        set(&mut dialog, "state.down_after", "0");
+        assert_eq!(
+            dialog.settings(),
+            Err(vec![
+                "DOWN after was 0. It must be from 1 to 1000.".to_owned()
+            ])
+        );
+        set(&mut dialog, "state.down_after", "x");
+        assert_eq!(
+            dialog.settings(),
+            Err(vec!["DOWN after: \"x\" is not a number.".to_owned()])
+        );
+        set(&mut dialog, "state.down_after", " 5 ");
+        set(&mut dialog, "state.rtt_warn_ms", "150.5");
+        let settings = dialog.settings().unwrap();
+        assert_eq!(settings.state.down_after, 5);
+        assert_eq!(settings.state.rtt_warn_ms, 150.5);
+        assert_eq!(NUMBER_KEYS.len(), dialog.numbers.len());
+    }
+
+    #[test]
+    fn settings_dialog_shows_the_sections_in_order() {
+        let mut dialog = SettingsDialog::default();
+        dialog.open(&Settings::default());
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        for _ in 0..2 {
+            // The body without the scroll area, so that all sections are drawn.
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                dialog.body(ui, false);
+            });
+            output.textures_delta.clear();
+            text = format!("{:?}", output.shapes);
+        }
+        let mut last = 0;
+        for section in SECTIONS {
+            let at = text
+                .find(section)
+                .unwrap_or_else(|| panic!("{section} is missing"));
+            assert!(at > last, "{section} is out of order");
+            last = at;
+        }
+        for field in &NUMBER_KEYS {
+            assert!(
+                !field.help.is_empty() && !field.unit.is_empty(),
+                "{}",
+                field.key
+            );
+        }
+        assert!(
+            !text.contains("defaults.timeout_ms"),
+            "no key without debug"
+        );
+    }
+
+    #[test]
+    fn settings_dialog_applies_only_a_change_and_restores_defaults() {
+        let mut settings = Settings::default();
+        settings.state.down_after = 7;
+        settings.ui.columns = vec!["state".into(), "target".into()];
+        settings.ui.column_widths.insert("target".into(), 180.0);
+        let mut dialog = SettingsDialog::default();
+        dialog.open(&settings);
+        assert_eq!(
+            dialog.settings().as_ref(),
+            Ok(&dialog.opened),
+            "no change yet"
+        );
+        dialog.restore_defaults();
+        let restored = dialog.settings().unwrap();
+        assert_eq!(
+            restored.state.down_after,
+            Settings::default().state.down_after
+        );
+        assert_eq!(restored.ui.columns, settings.ui.columns, "the columns stay");
+        assert_eq!(restored.ui.column_widths, settings.ui.column_widths);
+        assert_ne!(restored, dialog.opened);
+    }
+
+    #[test]
+    fn current_exe_is_an_absolute_path() {
+        assert!(std::path::Path::new(&current_exe()).is_absolute());
     }
 }
