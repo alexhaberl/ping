@@ -251,3 +251,86 @@ pub(super) fn send_echo(
         Err(err) => SendOutcome::Failed(err.to_string().into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::HostId;
+
+    #[test]
+    fn quoted_ipv4_request_matches_only_the_original_identifier() {
+        let ident = 0x5054;
+        // Outer IPv4 header from the router 192.0.2.254, then ICMP type 11, then the original
+        // IPv4 header and the first 8 bytes of the echo request.
+        let mut original = vec![
+            0x45, 0, 0, 60, 0, 0, 0, 0, 1, 1, 0, 0, 192, 0, 2, 99, 198, 51, 100, 7,
+        ];
+        let mut request = Vec::new();
+        let token = Token {
+            nonce: 0,
+            host: HostId(1),
+            epoch: 0,
+            sent_ns: 0,
+        };
+        packet::build_echo_request(&mut request, Proto::V4, ident, 31, &token, 32);
+        original.extend_from_slice(&request[..8]);
+        let mut icmp = vec![11, 0, 0, 0, 0, 0, 0, 0];
+        icmp.extend(original);
+        let mut packet_bytes = vec![
+            0x45, 0, 0, 0, 0, 0, 0, 0, 250, 1, 0, 0, 192, 0, 2, 254, 192, 0, 2, 99,
+        ];
+        packet_bytes.extend(icmp);
+        let received = Received {
+            len: packet_bytes.len(),
+            src: Some("192.0.2.254".parse().unwrap()),
+            at_ns: Some(1),
+            ttl: None,
+        };
+        let event = to_event(Proto::V4, Some(ident), &packet_bytes, &received);
+        assert_eq!(
+            event,
+            Some(BackendEvent::Error {
+                dst: "198.51.100.7".parse().unwrap(),
+                seq: 31,
+                from: Some("192.0.2.254".parse().unwrap()),
+                text: "Time to live exceeded".into(),
+            })
+        );
+        // The error for the echo request of another process is ignored.
+        assert_eq!(
+            to_event(Proto::V4, Some(ident + 1), &packet_bytes, &received),
+            None
+        );
+    }
+
+    #[test]
+    fn quoted_ipv6_request_matches_only_the_original_identifier() {
+        let dst = "2001:db8::7".parse::<Ipv6Addr>().unwrap();
+        let router = "2001:db8::1".parse::<IpAddr>().unwrap();
+        let mut bytes = vec![0; 8 + 40 + 8];
+        bytes[0] = 1; // Destination unreachable.
+        bytes[1] = 3; // Address unreachable.
+        bytes[8] = 0x60;
+        bytes[14] = 58;
+        bytes[32..48].copy_from_slice(&dst.octets());
+        bytes[48] = 128; // Quoted echo request.
+        bytes[52..56].copy_from_slice(&[0x12, 0x34, 0, 7]);
+        let msg = Received {
+            len: bytes.len(),
+            src: Some(router),
+            at_ns: None,
+            ttl: Some(64),
+        };
+        assert_eq!(
+            to_event(Proto::V6, Some(0x1234), &bytes, &msg),
+            Some(BackendEvent::Error {
+                dst: dst.into(),
+                seq: 7,
+                from: Some(router),
+                text: "Destination Host Unreachable".into()
+            })
+        );
+        assert_eq!(to_event(Proto::V6, Some(0x4321), &bytes, &msg), None);
+        assert_eq!(to_event(Proto::V6, Some(0x1234), &bytes[..55], &msg), None);
+    }
+}

@@ -179,6 +179,18 @@ mod tests {
                 let SendOutcome::Sent { sent_ns } = result else {
                     panic!("{addr}: {result:?}");
                 };
+                let sock = &backend
+                    .sockets
+                    .iter()
+                    .find(|socket| socket.proto == Proto::of(&request.addr))
+                    .unwrap()
+                    .socket;
+                let hops = if request.addr.is_ipv4() {
+                    sock.ttl_v4().unwrap()
+                } else {
+                    sock.unicast_hops_v6().unwrap()
+                };
+                assert_eq!(hops, u32::from(ttl));
                 let start = Instant::now();
                 while events.is_empty() && start.elapsed() < Duration::from_secs(2) {
                     backend.wait(Duration::from_millis(50), &mut events);

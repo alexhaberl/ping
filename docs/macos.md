@@ -2,8 +2,8 @@
 
 The GUI and CLI use the same Rust engine as Linux and Windows. Each executable
 in the archive contains both arm64 and x86_64 code. The build targets macOS
-13 and the native CI jobs run on macOS 26. The deployment target is not a
-claim that every earlier OS version was tested. See [F046](../.project/features/F046-native-macos-gui-and-cli-with-icmp-datag.md)
+13. The native CI jobs use macOS 15 on Apple silicon and macOS 26 on Intel.
+The deployment target does not imply testing on every version. See [F046](../.project/features/F046-native-macos-gui-and-cli-with-icmp-datag.md)
 for recorded results.
 
 ## Build on a Mac

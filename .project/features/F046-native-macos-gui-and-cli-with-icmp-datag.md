@@ -5,7 +5,7 @@ status: in_progress
 phase: P09
 tags: [engine, macos, build]
 decisions: []
-files: [crates/pingtool-core/, crates/pingtool-cli/, crates/pingtool-gui/, scripts/, packaging/, README.md, CHANGELOG.md, docs/, .github/workflows/]
+files: [crates/pingtool-core/, crates/pingtool-cli/, crates/pingtool-gui/, scripts/, packaging/, README.md, CHANGELOG.md, docs/, .github/workflows/, tests/macos/]
 ---
 
 ## Goal

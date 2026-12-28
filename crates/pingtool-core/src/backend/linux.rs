@@ -486,7 +486,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::backend::{Timing, unix::Received};
+    use crate::backend::Timing;
     use crate::model::HostId;
     use crate::packet::Token;
     use socket2::SockAddr;
@@ -880,61 +880,6 @@ mod tests {
         let v6 = (libc::IPPROTO_IPV6, libc::IPV6_RECVERR, good.2.clone());
         assert_eq!(
             parse_error_queue(Proto::V4, dst, &echo_request(Proto::V4, 1), &[v6]),
-            None
-        );
-    }
-
-    #[test]
-    fn raw_ipv4_error_packet_gives_an_error_event() {
-        let sock = Sock {
-            socket: Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap(),
-            proto: Proto::V4,
-            mode: SocketMode::Raw,
-            ttl: 64,
-            dont_fragment: false,
-            base: true,
-            last_send: Instant::now(),
-        };
-        let ident = 0x5054;
-        // Outer IPv4 header from the router 192.0.2.254, then ICMP type 11, then the original
-        // IPv4 header and the first 8 bytes of the echo request.
-        let mut original = vec![
-            0x45, 0, 0, 60, 0, 0, 0, 0, 1, 1, 0, 0, 192, 0, 2, 99, 198, 51, 100, 7,
-        ];
-        let mut request = Vec::new();
-        let token = Token {
-            nonce: 0,
-            host: HostId(1),
-            epoch: 0,
-            sent_ns: 0,
-        };
-        packet::build_echo_request(&mut request, Proto::V4, ident, 31, &token, 32);
-        original.extend_from_slice(&request[..8]);
-        let mut icmp = vec![11, 0, 0, 0, 0, 0, 0, 0];
-        icmp.extend(original);
-        let mut packet_bytes = vec![
-            0x45, 0, 0, 0, 0, 0, 0, 0, 250, 1, 0, 0, 192, 0, 2, 254, 192, 0, 2, 99,
-        ];
-        packet_bytes.extend(icmp);
-        let received = Received {
-            len: packet_bytes.len(),
-            src: Some("192.0.2.254".parse().unwrap()),
-            at_ns: Some(1),
-            ttl: None,
-        };
-        let event = to_event(sock.proto, Some(ident), &packet_bytes, &received);
-        assert_eq!(
-            event,
-            Some(BackendEvent::Error {
-                dst: "198.51.100.7".parse().unwrap(),
-                seq: 31,
-                from: Some("192.0.2.254".parse().unwrap()),
-                text: "Time to live exceeded".into(),
-            })
-        );
-        // The error for the echo request of another process is ignored.
-        assert_eq!(
-            to_event(sock.proto, Some(ident + 1), &packet_bytes, &received),
             None
         );
     }

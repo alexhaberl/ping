@@ -20,7 +20,7 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-sudo -n ifconfig lo0 alias "$target" 255.255.255.255
+sudo -n ifconfig lo0 alias "$target/32"
 alias_added=true
 check_up() {
     printf '%s\n' "$target" > "$work/one.csv"
