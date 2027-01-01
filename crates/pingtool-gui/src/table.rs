@@ -1081,7 +1081,7 @@ impl Table {
         } = self;
         let mut text = CellText {
             buf,
-            numbers: Default::default(),
+            layouts: Default::default(),
         };
         let spark_scale_us = spark_scale_ms.saturating_mul(1000);
         builder
@@ -1449,43 +1449,59 @@ fn header_cell(ui: &mut Ui, column: Column, sort: Sort) -> egui::Response {
     }
 }
 
-/// Adjacent rows often have identical counters, loss or rounded RTT. Keep one
-/// layout per column for this draw only, so zoom and theme changes apply at once.
+/// Adjacent rows often repeat addresses, reasons, counters and rounded RTT.
+/// Columns have one width and font per draw. Selection can change the text color
+/// from row to row, so include it in the layout key.
 struct CellText<'a> {
     buf: &'a mut String,
-    numbers: [Option<Number>; Column::ALL.len()],
+    layouts: [Option<CellLayout>; Column::ALL.len()],
 }
 
-struct Number {
+struct CellLayout {
     galley: Arc<egui::Galley>,
-    emphasis: Option<egui::Color32>,
-    muted: bool,
+    color: Option<egui::Color32>,
+    strong: bool,
 }
 
-fn right(
+fn value_label(
     ui: &mut Ui,
+    column: Column,
     value: &str,
     emphasis: Option<egui::Color32>,
     muted: bool,
-    last: &mut Option<Number>,
+    last: &mut Option<CellLayout>,
 ) {
+    let color = emphasis.or_else(|| {
+        if muted {
+            Some(crate::theme::palette(ui.visuals().dark_mode).text_muted)
+        } else {
+            ui.visuals().override_text_color
+        }
+    });
+    let strong = emphasis.is_some();
     let galley = if let Some(old) = last
-        && old.emphasis == emphasis
-        && old.muted == muted
+        && old.color == color
+        && old.strong == strong
         && old.galley.text() == value
     {
         old.galley.clone()
     } else {
-        let mut text = egui::RichText::new(value).monospace();
-        if let Some(color) = emphasis {
-            text = text.color(color).strong();
-        } else if muted {
-            text = text.color(crate::theme::palette(ui.visuals().dark_mode).text_muted);
+        let mut text = egui::RichText::new(value);
+        if column.monospace() {
+            text = text.monospace();
         }
-        let mut job = egui::text::LayoutJob {
-            halign: Align::RIGHT,
-            ..Default::default()
-        };
+        if let Some(color) = color {
+            text = text.color(color);
+        }
+        if strong {
+            text = text.strong();
+        }
+        let mut job = egui::text::LayoutJob::default();
+        if column.numeric() {
+            job.halign = Align::RIGHT;
+        } else {
+            job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width());
+        }
         text.append_to(
             &mut job,
             ui.style(),
@@ -1493,15 +1509,17 @@ fn right(
             ui.text_valign(),
         );
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        *last = Some(Number {
+        *last = Some(CellLayout {
             galley: galley.clone(),
-            emphasis,
-            muted,
+            color,
+            strong,
         });
         galley
     };
-    // The cell already has a vertically centered, horizontal layout.
-    ui.add_space(ui.available_width() - galley.size().x);
+    if column.numeric() {
+        // The cell already has a vertically centered, horizontal layout.
+        ui.add_space(ui.available_width() - galley.size().x);
+    }
     ui.label(galley);
 }
 
@@ -1616,22 +1634,14 @@ fn cell(
             None => buf.push_str(format::MISSING),
         },
     }
-    if column.numeric() {
-        right(
-            ui,
-            buf,
-            emphasis(column, row, state, thresholds, ui.visuals().dark_mode),
-            is_zero(column, row),
-            &mut text.numbers[column as usize],
-        );
-        return;
-    }
-    let text = if column.monospace() {
-        egui::RichText::new(buf.as_str()).monospace()
-    } else {
-        egui::RichText::new(buf.as_str())
-    };
-    ui.add(egui::Label::new(text).truncate());
+    value_label(
+        ui,
+        column,
+        buf,
+        emphasis(column, row, state, thresholds, ui.visuals().dark_mode),
+        is_zero(column, row),
+        &mut text.layouts[column as usize],
+    );
 }
 
 /// Returns the color of a value that caused the state of the row, or `None`.
@@ -2198,7 +2208,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let mut last = None;
             let mut draw = |value, color, muted| {
-                right(ui, value, color, muted, &mut last);
+                value_label(ui, Column::Sent, value, color, muted, &mut last);
                 last.as_ref().unwrap().galley.clone()
             };
             let first = draw("0", None, false);
@@ -2211,6 +2221,45 @@ mod tests {
             let alert = draw("0", Some(egui::Color32::RED), true);
             assert_eq!(alert.job.sections[0].format.color, egui::Color32::RED);
             assert_eq!(draw("1", Some(egui::Color32::RED), true).text(), "1");
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn adjacent_cells_do_not_carry_selection_colors_to_the_next_row() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let selected = Some(ui.visuals().selection.stroke.color);
+            for column in [Column::Sent, Column::Ip, Column::Label] {
+                let mut last = None;
+                for color in [selected, None, selected] {
+                    ui.visuals_mut().override_text_color = color;
+                    value_label(ui, column, "42", None, false, &mut last);
+                    let galley = &last.as_ref().unwrap().galley;
+                    assert_eq!(
+                        galley.job.sections[0].format.color,
+                        color.unwrap_or(egui::Color32::PLACEHOLDER)
+                    );
+                }
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn repeated_long_labels_keep_the_full_text_for_the_tooltip() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(MIN_WIDTH);
+            let mut last = None;
+            let value = "a long name for a narrow column";
+            for _ in 0..2 {
+                value_label(ui, Column::Label, value, None, false, &mut last);
+                let galley = &last.as_ref().unwrap().galley;
+                assert!(galley.elided);
+                assert_eq!(galley.text(), value);
+                assert_eq!(galley.rows.len(), 1);
+            }
         });
         output.textures_delta.clear();
     }
@@ -2237,7 +2286,14 @@ mod tests {
                                 );
                             });
                         } else {
-                            right(&mut cell, value, Some(color), false, &mut None);
+                            value_label(
+                                &mut cell,
+                                Column::Sent,
+                                value,
+                                Some(color),
+                                false,
+                                &mut None,
+                            );
                         }
                     });
                     output.textures_delta.clear();
