@@ -371,6 +371,13 @@ pub struct App {
     last_dir: Option<PathBuf>,
 }
 
+/// A published snapshot is ready to draw in one pass. In egui 0.37, a zero
+/// delay schedules a second repaint to settle interactions. The shortest
+/// positive delay wakes the event loop once, without changing input handling.
+fn request_snapshot_repaint(ctx: &egui::Context) {
+    ctx.request_repaint_after_for(Duration::from_nanos(1), egui::ViewportId::ROOT);
+}
+
 impl App {
     /// Starts the engine. If the engine does not start, the app shows the start error dialog.
     pub fn new(
@@ -389,9 +396,7 @@ impl App {
             settings_broken,
         } = startup;
         let ctx = cc.egui_ctx.clone();
-        // The engine thread calls this after each publish. It is the only cause of a
-        // repaint other than user input and the watchdog of `stale_limit`.
-        let repaint = Box::new(move || ctx.request_repaint());
+        let repaint = Box::new(move || request_snapshot_repaint(&ctx));
         let result = Engine::start_with_event_dir(settings.clone(), hosts, event_dir, repaint);
         let mut app = Self::without_engine(settings);
         app.hosts_file = hosts_file;
@@ -629,6 +634,8 @@ impl App {
             self.table.selection.ids = HashSet::from([row.id]);
             self.send(Command::Select(Some(row.id)));
             self.select_target = None;
+            // The table for this pass has already been drawn.
+            ui.ctx().request_repaint();
         }
         if !self.snapshot.rows.is_empty()
             && let Some(name) = self.open_dialog.take()
@@ -643,6 +650,7 @@ impl App {
                 "import" => self.pick_import(),
                 _ => {}
             }
+            ui.ctx().request_repaint();
         }
         if let Some(limit) = self.quit_after {
             let elapsed = self.started.elapsed();
@@ -2145,6 +2153,32 @@ mod tests {
         }
         assert_eq!(debug.frame_times.len(), FRAME_HISTORY);
         assert_eq!(debug.frame_starts.len(), 101);
+    }
+
+    #[test]
+    fn a_snapshot_wakes_the_root_once_without_a_second_idle_frame() {
+        let ctx = egui::Context::default();
+        let draw = || {
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        // Let egui finish its startup repaints before the engine publishes.
+        for _ in 0..3 {
+            draw();
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| {
+            send.send((info.viewport_id, info.delay)).unwrap();
+        });
+        for _ in 0..3 {
+            request_snapshot_repaint(&ctx);
+            let (viewport, delay) = receive.try_recv().unwrap();
+            assert_eq!(viewport, egui::ViewportId::ROOT);
+            assert!(delay <= Duration::from_millis(1));
+            assert!(draw() > Duration::ZERO);
+            assert!(receive.try_recv().is_err());
+        }
     }
 
     #[test]
