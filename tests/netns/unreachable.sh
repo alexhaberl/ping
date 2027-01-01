@@ -66,7 +66,12 @@ ip link add veth0 type veth peer name veth1
 ip link set veth1 netns "$router"
 ip addr add 10.9.0.1/24 dev veth0
 ip link set veth0 up
-ip route add default via 10.9.0.2
+# Route only the test networks through the router. With a default route, reverse DNS
+# queries to an off-link nameserver can use up the router's ICMP error budget before
+# the probe that moves the host to DOWN.
+ip route add 192.0.2.0/24 via 10.9.0.2
+ip route add 198.51.100.0/24 via 10.9.0.2
+ip route add 203.0.113.0/24 via 10.9.0.2
 
 nsenter -t "$router" -n sh -c '
     ip link set lo up
