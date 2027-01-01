@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -35,8 +35,12 @@ jobs:
             exit 1
           fi
 
+  zig:
+    uses: ./.github/workflows/zig.yml
+
   build:
     name: build ${{ matrix.package }} ${{ matrix.target }}
+    needs: zig
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -50,19 +54,18 @@ jobs:
           - { package: pingtool-cli, binary: pingtool-cli, target: x86_64-unknown-linux-musl, glibc: "" }
           - { package: pingtool-cli, binary: pingtool-cli, target: aarch64-unknown-linux-musl, glibc: "" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # A download of zig can stop without an error. The time limit makes the step fail.
-      - uses: mlugg/setup-zig@v2
-        timeout-minutes: 5
-        # A fixed version needs no fetch of the version index, which failed in some runs.
+      - uses: actions/download-artifact@v8
         with:
-          version: 0.17.1
+          name: zig-linux-x64
+          path: ${{ runner.temp }}
+      - run: bash scripts/zig.sh install
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
@@ -81,7 +84,7 @@ jobs:
           else
             scripts/check-ldd.sh "$binary"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.binary }}-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
@@ -92,7 +95,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -107,7 +110,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Ubuntu 24.04 blocks user namespaces of unprivileged users with AppArmor.
