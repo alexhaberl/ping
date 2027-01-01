@@ -120,7 +120,7 @@ pub fn checksum(data: &[u8]) -> u16 {
 /// less than [`TOKEN_LEN`], the token is truncated.
 ///
 /// For IPv4 the function sets the checksum. For IPv6 the checksum field is 0, because the
-/// kernel computes it. On a datagram socket the kernel replaces `ident`.
+/// kernel computes it. On Linux datagram sockets the kernel replaces `ident`.
 pub fn build_echo_request(
     buf: &mut Vec<u8>,
     proto: Proto,
@@ -191,7 +191,7 @@ pub struct IcmpError {
 pub enum Message<'a> {
     /// An echo reply.
     EchoReply {
-        /// Identifier. On a datagram socket this is the local port.
+        /// Identifier. On Linux datagram sockets this is the local port.
         ident: u16,
         /// Sequence number.
         seq: u16,
@@ -206,7 +206,7 @@ pub enum Message<'a> {
 
 /// Parses a buffer that starts with the ICMP or ICMPv6 header.
 ///
-/// Datagram sockets and all IPv6 sockets give such a buffer.
+/// Linux datagram sockets and all IPv6 sockets give such a buffer.
 pub fn parse_icmp(proto: Proto, buf: &[u8]) -> Result<Message<'_>, Truncated> {
     let header = buf.get(..ICMP_HEADER_LEN).ok_or(Truncated)?;
     let (kind, code) = (header[0], header[1]);

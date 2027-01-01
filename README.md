@@ -3,7 +3,7 @@
 pingtool pings up to 2000 hosts at a 1 s interval and shows the state of each host.
 It has a GUI (`pingtool`) and a command without a GUI (`pingtool-cli`).
 The two programs use the same engine.
-pingtool runs on Linux (x86_64 and aarch64) and Windows (x86_64).
+pingtool targets Linux (x86_64 and aarch64), Windows (x86_64) and macOS (Apple silicon and Intel).
 
 ![pingtool in the dark theme: two DOWN hosts at the top with a red background, one UNRESOLVED host, 19 UP hosts, and one PAUSED host](docs/screenshots/main.png)
 
@@ -30,6 +30,40 @@ For a quick check, run this from PowerShell in the extracted directory:
 ```
 
 Both addresses should report a transition to `UP`.
+
+### macOS
+
+The universal ZIP contains `pingtool.app` and `pingtool-cli`. Both run natively
+on Apple silicon and Intel using ICMP datagram sockets without `sudo`.
+The deployment target is macOS 13. Both architectures were tested on macOS 26.
+
+The app and CLI are signed ad hoc, without a Developer ID or Apple notarization.
+Gatekeeper may block the first launch of either program. A checksum verifies
+file integrity but does not identify the publisher. Only proceed if you trust
+the source and your organization's policy permits it. See
+[Apple's instructions for opening downloaded apps](https://support.apple.com/102445).
+
+Download `pingtool-VERSION-macos-universal.zip` and its `.sha256` file from the
+same release. In Terminal, go to the download directory and replace `VERSION`
+with the version in the filename. Extract the ZIP only if verification succeeds.
+
+    shasum -a 256 -c pingtool-VERSION-macos-universal.zip.sha256 &&
+        ditto -x -k pingtool-VERSION-macos-universal.zip .
+
+In Finder, move `pingtool.app` from the extracted folder to `~/Applications`
+(create the folder if needed) and open it there. Launching from a temporary
+directory can prevent macOS from identifying the app for local network access,
+even if the CLI works. If macOS asks for access, allow it to monitor devices
+on your LAN.
+
+To test the CLI, run these commands from the download directory.
+
+    cd pingtool-VERSION-macos-universal
+    printf '127.0.0.1,ipv4\n::1,ipv6\n' > loopback.csv
+    ./pingtool-cli run --hosts loopback.csv --format jsonl --duration 3
+
+Both addresses should report `UP`. If loopback works but your LAN hosts do
+not, check **System Settings > Privacy & Security > Local Network**.
 
 ### Linux
 
@@ -152,11 +186,12 @@ pingtool shows a missing value as `-`, never as 0.
 ### pingtool-cli
 
 `pingtool-cli run` pings the hosts of a host list until interrupted with Ctrl+C or stopped by `--duration`.
-On Linux it also stops on SIGTERM.
+On Linux and macOS it also stops on SIGTERM.
 With `--format table`, it prints a summary line and one line for each host at each second.
 With `--format jsonl`, it prints one JSON object for each state change.
 
 `pingtool-cli bench` pings `N` addresses in `127.0.0.0/8`, from `127.0.0.1` up.
+On macOS it uses `N` independent entries for `127.0.0.1` because the other addresses may not be assigned.
 It prints how exact the send times were, the replies for each second, the CPU time, and the peak memory.
 The send time percentiles and maximum are bounds from a histogram with 0.1 ms steps.
 The last bucket covers all deviations of 6.3 ms or more, shown as `>= 6.3 ms`.
@@ -262,6 +297,8 @@ If a lookup fails for a host that has an address, the host keeps the address.
 | `hosts.csv` | `$XDG_DATA_HOME/pingtool/` (default `~/.local/share/pingtool/`) | `%APPDATA%\pingtool\data\` | The host list of the GUI |
 | `events-YYYY-MM-DD.csv` | `$XDG_DATA_HOME/pingtool/` | `%APPDATA%\pingtool\data\` | The state changes of one local day |
 
+On macOS the GUI stores all three files in `~/Library/Application Support/pingtool/`.
+
 The GUI writes `hosts.csv` 2 s after the last change of the host list, and at the exit.
 It writes a temporary file first and then renames it, so the old file stays complete until the new file is complete.
 
@@ -337,7 +374,7 @@ Start the GUI with a host list for this session only:
 
     $ pingtool --hosts hosts.csv
 
-Measure the engine with 2000 addresses for 20 s:
+Measure the engine with 2000 loopback entries for 20 s:
 
     $ pingtool-cli bench --count 2000 --duration 20
 
@@ -346,7 +383,8 @@ Measure the engine with 2000 addresses for 20 s:
 - pingtool does not support IPv6 link-local addresses (`fe80::/10`), because they need an interface. It reports them as an error.
 - Linux sends about 1 ICMP error for each second to one host. With many unreachable hosts behind one router, some probes get no error. These probes show "no reply" instead of the ICMP text. The state is `DOWN` in both cases.
 - After a "Frag needed and DF set" error, Linux knows the smaller path MTU. The next probes with DF then fail locally with "Frag needed and DF set (local)".
-- On Linux, RTT comes from the kernel receive timestamp. A step of the system clock can affect RTT. pingtool drops an RTT below 0 or above 60 s.
+- macOS limits ICMPv6 traffic. At high rates, even `::1` can lose replies because requests and replies both count toward the limit.
+- On Linux and macOS, pingtool uses the kernel receive timestamp for RTT when available. A step of the system clock can affect RTT. pingtool drops an RTT below 0 or above 60 s.
 - On Windows, the ICMP Helper API reports RTT in whole milliseconds. An RTT reported as zero appears as `<1` in the host table. IPv6 reply hop limit is unavailable, and ICMP error details depend on the status returned by Windows.
 
 ## Build
@@ -357,6 +395,8 @@ Install Rust 1.95 or later, then:
 
 The binaries are in `target/release/` (`pingtool` and `pingtool-cli`, with `.exe` extensions on Windows).
 On Windows, use the x64 MSVC Rust toolchain and the MSVC build tools.
+On macOS, install the Xcode Command Line Tools. The GUI uses Metal by default.
+See [building and testing the universal ZIP](docs/macos.md).
 
 To test:
 

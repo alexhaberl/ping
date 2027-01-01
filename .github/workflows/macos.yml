@@ -1,0 +1,73 @@
+name: macOS
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  universal:
+    name: Build universal ZIP and test on Apple silicon
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Native tests
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(id -u)" != 0
+          sw_vers
+          sysctl net.inet6.icmp6.errppslimit
+          cargo test --locked -p pingtool-core -p pingtool-cli
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --locked -p pingtool-gui
+      - name: Build and sign both universal binaries
+        run: |
+          cargo build --locked --release --workspace --target aarch64-apple-darwin --target x86_64-apple-darwin
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+          fi
+          bash scripts/package-macos.sh "$version" target/aarch64-apple-darwin/release target/x86_64-apple-darwin/release dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-universal
+          path: dist/*
+          if-no-files-found: error
+      - name: Test the packaged GUI and CLI
+        run: bash tests/macos/package.sh dist
+
+  intel:
+    name: Test the same ZIP on Intel
+    needs: universal
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-macos-universal
+          path: dist
+      - name: Test the packaged GUI and CLI
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" != 0
+          sw_vers
+          sysctl net.inet6.icmp6.errppslimit
+          bash tests/macos/package.sh dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings

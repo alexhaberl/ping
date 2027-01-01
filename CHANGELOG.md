@@ -5,9 +5,14 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Native macOS GUI and CLI for Apple silicon and Intel. Both use unprivileged ICMP datagram sockets for IPv4 and IPv6. The universal ZIP includes the Metal app with its Dock icon, the CLI and documentation. Both executables are signed ad hoc. A SHA-256 file accompanies the download.
+
 ### Fixed
 
 - `pingtool.exe` and `pingtool-cli.exe` include the application icon for File Explorer and pinned taskbar shortcuts on Windows.
+- The GUI starts the event log before adding the initial hosts. Previously, a fast first reply could appear in the window but be missing from the CSV file.
 
 ## [0.2.3] - 2026-12-04
 

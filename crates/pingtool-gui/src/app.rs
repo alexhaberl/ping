@@ -1527,14 +1527,13 @@ impl eframe::App for App {
         self.frames = ui.ctx().cumulative_frame_nr();
     }
 
-    // eframe has the glow renderer on all targets except Windows without the feature `glow`.
     // With glow, on_exit gets the OpenGL context.
-    #[cfg(any(not(windows), feature = "glow"))]
+    #[cfg(any(not(any(windows, target_os = "macos")), feature = "glow"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop();
     }
 
-    #[cfg(all(windows, not(feature = "glow")))]
+    #[cfg(all(any(windows, target_os = "macos"), not(feature = "glow")))]
     fn on_exit(&mut self) {
         self.stop();
     }

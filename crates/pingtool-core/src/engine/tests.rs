@@ -329,6 +329,8 @@ fn late_reply_counts_as_late_and_stays_lost() {
     let snapshot = rig.snap();
     let row = &snapshot.rows[0];
     assert_eq!((row.lost, row.late, row.received), (1, 1, 0));
+    assert_eq!(snapshot.diag.active, 1, "the second probe is still active");
+    assert_eq!(snapshot.diag.peak_retained, 1);
     assert_eq!(row.last_rtt_us, None);
     assert_eq!(snapshot.diag.foreign, 0);
 
@@ -344,7 +346,9 @@ fn probe_is_removed_after_the_time_for_late_replies() {
     assert_eq!(rig.core.probes.len(), 1);
     rig.run(1000 + LATE_GRACE.as_millis() as u64 + 20);
     assert_eq!(rig.core.probes.len(), 0);
-    assert_eq!(rig.snap().diag.outstanding, 0);
+    let diag = rig.snap().diag;
+    assert_eq!((diag.active, diag.outstanding), (0, 0));
+    assert_eq!((diag.peak_active, diag.peak_retained), (1, 1));
 }
 
 #[test]
@@ -707,6 +711,8 @@ fn send_error_is_a_lost_probe_with_the_reason() {
     assert_eq!((row.sent, row.lost), (1, 1));
     assert_eq!(row.state, State::Degraded);
     assert!(rig.core.probes.is_empty());
+    assert_eq!(rig.core.diag.send_errors, 1);
+    assert_eq!(rig.core.diag.peak_active, 0);
     let host = &rig.core.hosts[&HostId(1)];
     assert_eq!(
         host.stats.last_error.as_deref(),
@@ -735,6 +741,8 @@ fn icmp_error_is_a_lost_probe_with_the_reason() {
         row.reason.as_deref(),
         Some("Destination Host Unreachable from 192.0.2.254")
     );
+    assert_eq!(rig.core.diag.active, 0);
+    assert_eq!(rig.core.diag.peak_retained, 1);
     // The timeout of that probe does not count a second lost probe.
     rig.answered = rig.sent().len();
     rig.run(900);

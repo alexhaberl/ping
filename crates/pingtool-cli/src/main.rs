@@ -67,6 +67,9 @@ struct RunArgs {
     /// Stop after this time in seconds.
     #[arg(long, value_name = "S")]
     duration: Option<f64>,
+    /// Print final load and shutdown measurements on stderr for integration tests.
+    #[arg(long, hide = true)]
+    diagnostics: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -77,7 +80,7 @@ enum Format {
 
 #[derive(Args)]
 struct BenchArgs {
-    /// Number of addresses. The first address is 127.0.0.1.
+    /// Number of loopback entries, starting at 127.0.0.1.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
     count: u32,
     /// Interval in milliseconds.
@@ -209,6 +212,7 @@ fn run(args: &RunArgs) -> u8 {
     eprintln!("{}", engine.backend_info());
 
     let start = Instant::now();
+    let cpu_start = args.diagnostics.then(|| resources().0);
     let mut next_table = start + Duration::from_secs(1);
     let mut last_event = 0;
     let mut out = String::new();
@@ -236,7 +240,36 @@ fn run(args: &RunArgs) -> u8 {
             break;
         }
     }
-    engine.shutdown();
+    if let Some(cpu_start) = cpu_start {
+        let snapshot = engine.snapshot();
+        let elapsed = start.elapsed().as_secs_f64();
+        let (cpu, rss) = resources();
+        let shutdown = Instant::now();
+        engine.shutdown();
+        let shutdown_ms = shutdown.elapsed().as_secs_f64() * 1000.0;
+        let d = &snapshot.diag;
+        let (p99_us, p99_bound) = diagnostic_p99(d.send_dev_percentile_us(99.0));
+        let no_reply = snapshot
+            .rows
+            .iter()
+            .filter(|row| row.state == State::Down && row.reason.as_deref() == Some("no reply"))
+            .count();
+        let lost: u64 = snapshot.rows.iter().map(|row| row.lost).sum();
+        let received: u64 = snapshot.rows.iter().map(|row| row.received).sum();
+        eprintln!(
+            "hosts={} up={} down_no_reply={} received={received} lost={lost} peak_active={} peak_retained={} send_errors={} retries={} p99_us={p99_us} p99_bound={p99_bound} cpu_pct={:.2} peak_rss_bytes={rss} shutdown_ms={shutdown_ms:.3}",
+            snapshot.rows.len(),
+            snapshot.counts[State::Up.index()],
+            no_reply,
+            d.peak_active,
+            d.peak_retained,
+            d.send_errors,
+            d.send_again,
+            (cpu - cpu_start) * 100.0 / elapsed.max(f64::EPSILON),
+        );
+    } else {
+        engine.shutdown();
+    }
     EXIT_OK
 }
 
@@ -344,10 +377,11 @@ fn resources() -> (f64, u64) {
         usage
     };
     let seconds = |tv: libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 / 1e6;
-    // Linux gives ru_maxrss in kilobytes.
+    // Darwin reports bytes. Linux reports KiB.
+    let rss_unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
     (
         seconds(usage.ru_utime) + seconds(usage.ru_stime),
-        usage.ru_maxrss as u64 * 1024,
+        usage.ru_maxrss as u64 * rss_unit,
     )
 }
 
@@ -398,6 +432,15 @@ fn resources() -> (f64, u64) {
     (0.0, 0)
 }
 
+// Keep p99_us numeric for scripts, including the previous zero for no samples.
+fn diagnostic_p99(bound: Option<SendDeviation>) -> (u64, &'static str) {
+    match bound {
+        Some(SendDeviation::AtMost(us)) => (us, "at_most"),
+        Some(SendDeviation::AtLeast(us)) => (us, "at_least"),
+        None => (0, "none"),
+    }
+}
+
 fn format_send_deviation(bound: Option<SendDeviation>) -> String {
     match bound {
         Some(SendDeviation::AtMost(us)) => format!("<= {:.1} ms", us as f64 / 1000.0),
@@ -424,8 +467,14 @@ fn bench(args: &BenchArgs) -> u8 {
     let first = u32::from(Ipv4Addr::new(127, 0, 0, 1));
     let hosts: Vec<HostConfigWithoutId> = (0..args.count)
         .map(|i| {
-            let addr = Ipv4Addr::from(first + i).to_string();
-            HostConfigWithoutId::new(&addr, &settings.defaults)
+            // Only 127.0.0.1 is guaranteed to be assigned on a fresh Mac.
+            let offset = if cfg!(target_os = "macos") { 0 } else { i };
+            let addr = Ipv4Addr::from(first + offset).to_string();
+            let mut host = HostConfigWithoutId::new(&addr, &settings.defaults);
+            if cfg!(target_os = "macos") {
+                host.label = Some(format!("loopback-{i}"));
+            }
+            host
         })
         .collect();
 
@@ -515,6 +564,15 @@ fn bench(args: &BenchArgs) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_p99_preserves_the_bound_in_microseconds() {
+        use SendDeviation::{AtLeast, AtMost};
+
+        assert_eq!(diagnostic_p99(None), (0, "none"));
+        assert_eq!(diagnostic_p99(Some(AtMost(6300))), (6300, "at_most"));
+        assert_eq!(diagnostic_p99(Some(AtLeast(6300))), (6300, "at_least"));
+    }
 
     #[test]
     fn send_deviation_bounds() {
