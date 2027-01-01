@@ -1,7 +1,7 @@
 ---
 id: P07
 title: M6 Packages and docs
-status: in_progress
+status: done
 ---
 
 ## Goal
