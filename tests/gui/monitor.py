@@ -85,6 +85,7 @@ def run(binary, theme, home, output):
     text = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text())
     report = next((line for line in text.splitlines() if "pingtool stops" in line), None)
     if report is None:
+        print(text, file=sys.stderr)
         raise ValueError(f"{log}: missing GUI timing report")
     print(theme, report, flush=True)
     fields = dict(re.findall(r"(\w+)=([\d.]+)", report))
