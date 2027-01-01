@@ -38,10 +38,10 @@ published snapshot. Each snapshot requests one redraw. Input, dialogs and
 highlights can request additional frames. The update rates remain 1, 2 and
 4 Hz.
 
-On macOS, egui rasterizes each glyph at one horizontal pixel position per
-size. This reduces the number of glyph images it creates when the window
-opens. Font hinting, display scaling and zoom still apply. The edges of
-individual letters can look slightly different.
+On all three platforms, egui rasterizes each glyph at one horizontal pixel
+position per size and uses the font outlines without hinting. This reduces
+the work needed to draw the first frame. Display scaling and zoom still apply.
+Letter edges can look slightly softer on low-resolution screens.
 
 The package check runs the GUI with 2000 labeled entries for `127.0.0.1`,
 sorted by RTT. It checks the screenshot and the first UP event for every

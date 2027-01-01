@@ -14,9 +14,7 @@
 
 use std::fmt::Write;
 
-use egui::{
-    Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
-};
+use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use pingtool_core::State;
 use pingtool_core::model::StateSettings;
 
@@ -202,13 +200,22 @@ pub fn draw_shape(painter: &Painter, rect: Rect, state: State, color: Color32) {
         Shape::QuestionSquare => {
             let square = Rect::from_center_size(center, Vec2::splat(side));
             painter.rect_stroke(square, 0.0, line, StrokeKind::Inside);
-            painter.text(
-                center,
-                Align2::CENTER_CENTER,
-                "?",
-                FontId::proportional(side * 0.85),
-                color,
-            );
+            // The question mark stays readable at small sizes regardless of
+            // the font, its hinting or the display scale.
+            let unit = side / 12.0;
+            let point = |x, y| center + Vec2::new(x, y) * unit;
+            let curve = |points| {
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    points,
+                    false,
+                    Color32::TRANSPARENT,
+                    Stroke::new(1.1 * unit, color),
+                ));
+            };
+            let bend = point(1.5, -1.6);
+            curve([point(-1.5, -1.6), point(-1.5, -3.4), point(1.5, -3.4), bend]);
+            curve([bend, point(1.5, -0.5), point(0.0, -0.5), point(0.0, 0.8)]);
+            painter.circle_filled(point(0.0, 2.6), 0.8 * unit, color);
         }
         Shape::CircleOutline => {
             painter.circle_stroke(center, radius - line.width / 2.0, line);
@@ -339,6 +346,22 @@ mod tests {
     fn every_state_has_its_own_shape() {
         let shapes: HashSet<Shape> = REGISTRY.iter().map(|look| look.shape).collect();
         assert_eq!(shapes.len(), State::COUNT);
+    }
+
+    #[test]
+    fn state_symbols_do_not_use_font_glyphs() {
+        let ctx = egui::Context::default();
+        for state in State::ALL {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let rect = Rect::from_min_size(ui.min_rect().min, Vec2::splat(12.0));
+                draw_shape(ui.painter(), rect, state, color(state, false));
+            });
+            output.textures_delta.clear();
+            assert!(!output.shapes.is_empty());
+            for shape in output.shapes {
+                assert!(!matches!(shape.shape, egui::Shape::Text(_)), "{state:?}");
+            }
+        }
     }
 
     #[test]

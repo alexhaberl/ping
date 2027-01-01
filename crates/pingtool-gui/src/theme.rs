@@ -176,12 +176,10 @@ pub fn visuals(dark: bool) -> Visuals {
     } else {
         Visuals::light()
     };
-    #[cfg(target_os = "macos")]
-    {
-        // Rasterize each glyph once per size instead of up to four horizontal
-        // offsets on the first frame. Keep font hinting and display scaling.
-        v.text_options.subpixel_binning = false;
-    }
+    // One horizontal position per glyph and size. Drawing the original
+    // outlines skips TrueType hinting without changing the text advances.
+    v.text_options.subpixel_binning = false;
+    v.text_options.font_hinting = false;
     v.panel_fill = p.panel;
     v.window_fill = p.panel;
     v.extreme_bg_color = p.app_bg;
