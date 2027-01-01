@@ -38,6 +38,10 @@ published snapshot. Each snapshot requests one redraw. Input, dialogs and
 highlights can request additional frames. The update rates remain 1, 2 and
 4 Hz.
 
+The table lays out only the rows in view. Each row uses the current column
+boundaries from the header to position and clip its text. The scroll range
+still covers the full filtered list, including when you press Home or End.
+
 On all three platforms, egui rasterizes each glyph at one horizontal pixel
 position per size and uses the font outlines without hinting. This reduces
 the work needed to draw the first frame. Display scaling and zoom still apply.

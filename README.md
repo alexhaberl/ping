@@ -143,7 +143,7 @@ To work with hosts:
 - Click a row to select it. Ctrl-click adds a row. Shift-click selects a range.
 - Right-click a row for Pause, Resume, Reset counters, Edit settings, Copy target, Copy IP, and Remove. The menu opens at once and does not change the selection. On a selected row it acts on all selected hosts. On another row it acts on that host only. The first line of the menu names the hosts.
 - **Remove DOWN hosts (n)** in the top bar and in the Hosts menu removes every `DOWN` host, also hosts that are not selected. Undo is available for 10 s.
-- Click a column header to sort. Click it again to change the direction.
+- Click a column header to sort. Click it again to change the direction. When sorting by RTT, hosts without a measurement stay at the end in both directions. Equal values keep host ID order.
 - A `DOWN` row has a red background, and its loss is red. A `DEGRADED` row shows the value at or above its threshold in amber. A row that changes its state is highlighted for 2 s.
 - Right-click a column header, or select **View > Columns**, to show, hide, or move columns.
 

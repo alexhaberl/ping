@@ -11,7 +11,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use egui::{Align, Layout, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{
+    Align, Layout, Modifiers, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, emath::GuiRounding as _,
+};
 use egui_extras::{Column as Width, TableBuilder};
 use pingtool_core::model::{DEFAULT_COLUMNS, StateSettings};
 use pingtool_core::snapshot::SPARK_LEN;
@@ -1073,7 +1075,6 @@ impl Table {
             }
         }
         let dark = ui.visuals().dark_mode;
-        let now = SystemTime::now();
 
         self.update_fit(ui, snapshot);
         let starts = self.start_widths(ui.available_width(), ui.spacing().item_spacing.x);
@@ -1092,9 +1093,6 @@ impl Table {
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
-        if let Some(index) = scroll_to {
-            builder = builder.scroll_to_row(index, None);
-        }
         for (column, &start) in self.columns.iter().zip(&starts) {
             builder = builder.column(match column {
                 // The State column never changes its width.
@@ -1103,7 +1101,7 @@ impl Table {
                 _ => Width::initial(start).at_least(MIN_WIDTH).clip(true),
             });
         }
-        let mut measured = vec![0.0f32; self.columns.len()];
+        let mut measured = vec![Rect::NOTHING; self.columns.len()];
         let mut fit_request: Option<Option<Column>> = None;
 
         let mut clicked_header = None;
@@ -1121,16 +1119,18 @@ impl Table {
             spark_scale_ms,
             ..
         } = self;
-        let mut text = CellText {
+        let mut cells = Cells {
             buf,
             layouts: Default::default(),
+            thresholds,
+            now: SystemTime::now(),
+            spark_scale_us: spark_scale_ms.saturating_mul(1000),
         };
-        let spark_scale_us = spark_scale_ms.saturating_mul(1000);
         builder
             .header(row_height, |mut header| {
                 for (i, &column) in columns.iter().enumerate() {
                     header.col(|ui| {
-                        measured[i] = ui.max_rect().width();
+                        measured[i] = ui.max_rect();
                         let response = header_cell(ui, column, *sort);
                         if response.clicked() {
                             clicked_header = Some(column);
@@ -1158,11 +1158,13 @@ impl Table {
                     });
                 }
             })
-            .body(|body| {
-                body.rows(row_height, view.order.len(), |mut table_row| {
-                    let row = &snapshot.rows[view.order[table_row.index()]];
+            .body(|mut body| {
+                let ui = body.ui_mut();
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let visible = visible_rows(ui, &measured, view.order.len(), row_height, scroll_to);
+                for (index, rect) in visible {
+                    let row = &snapshot.rows[view.order[index]];
                     let selected = selection.ids.contains(&row.id);
-                    table_row.set_selected(selected);
                     // A pause shows at once. The next snapshot shows the state that the
                     // engine applied.
                     let state = if stale {
@@ -1178,23 +1180,23 @@ impl Table {
                             / semantics::TRANSITION.as_secs_f32();
                         Some(semantics::transition_tint(state, dark, progress))
                     });
-                    for &column in columns.iter() {
-                        table_row.col(|ui| {
-                            if let Some(tint) = tint {
-                                let rect = ui.max_rect().expand2(0.5 * spacing);
-                                ui.painter().rect_filled(rect, 0.0, tint);
-                            }
-                            if column == Column::Spark {
-                                sparkline(ui, row, spark_scale_us);
-                            } else {
-                                cell(ui, column, row, state, thresholds, now, &mut text);
-                            }
-                            if stale {
-                                semantics::hatch(ui.painter(), ui.max_rect(), dark);
-                            }
-                        });
+                    let (mut line, response) = row_ui(ui, rect, index, row.id, selected);
+                    for (&column, header) in columns.iter().zip(&measured) {
+                        let bounds = Rect::from_x_y_ranges(header.x_range(), rect.y_range());
+                        let clip = ui.clip_rect().intersect(bounds);
+                        if !clip.is_positive() {
+                            continue;
+                        }
+                        line.set_clip_rect(clip);
+                        if let Some(tint) = tint {
+                            line.painter()
+                                .rect_filled(bounds.expand2(0.5 * spacing), 0.0, tint);
+                        }
+                        cell(&mut line, column, bounds, row, state, &mut cells);
+                        if stale {
+                            semantics::hatch(line.painter(), bounds, dark);
+                        }
                     }
-                    let response = table_row.response();
                     if response.clicked() {
                         clicked_row = Some(row.id);
                     }
@@ -1217,7 +1219,7 @@ impl Table {
                             ui.close();
                         }
                     });
-                });
+                }
             });
 
         if let Some(column) = clicked_header {
@@ -1231,7 +1233,7 @@ impl Table {
         // A resize ends when the user releases the pointer. Then the new width is kept.
         if pending_columns.is_none() && !ui.input(|i| i.pointer.any_down()) {
             for (i, &column) in self.columns.iter().enumerate() {
-                let width = measured[i].round();
+                let width = measured[i].width().round();
                 let resizable = column != Column::State && column != Column::Reason;
                 if resizable && width > 0.0 && (width - starts[i]).abs() > 0.5 {
                     self.widths.insert(column.key().to_owned(), width);
@@ -1502,12 +1504,80 @@ fn header_cell(ui: &mut Ui, column: Column, sort: Sort) -> egui::Response {
     }
 }
 
+/// Reserve the full scroll range and return only the intersecting rows.
+/// Each position comes from the same origin, including keyboard navigation.
+fn visible_rows(
+    ui: &mut Ui,
+    headers: &[Rect],
+    count: usize,
+    height: f32,
+    scroll_to: Option<usize>,
+) -> impl Iterator<Item = (usize, Rect)> + use<> {
+    let start = ui.available_rect_before_wrap().min;
+    let right = headers.last().map_or(start.x, Rect::right);
+    let spacing = ui.spacing().item_spacing.y;
+    let stride = height + spacing;
+    let top = move |i: usize| start.y + i as f32 * stride;
+    let clip = ui.clip_rect();
+    let first = ((clip.top() - start.y) / stride).floor() as usize;
+    let end = ((clip.bottom() - start.y) / stride).ceil() as usize;
+    let size = Vec2::new(right - start.x, (count as f32 * stride - spacing).max(0.0));
+    ui.advance_cursor_after_rect(Rect::from_min_size(start, size));
+    if let Some(i) = scroll_to {
+        ui.scroll_to_rect(
+            Rect::from_x_y_ranges(start.x..=start.x, top(i)..=top(i + 1)),
+            None,
+        );
+    }
+    (first..end.min(count)).map(move |i| {
+        let y = top(i);
+        (i, Rect::from_x_y_ranges(start.x..=right, y..=y + height))
+    })
+}
+
+/// Share one horizontal Ui for ordinary labels. The row handles clicks in
+/// every column, including the empty parts of a cell. Its menu follows the
+/// host when live sorting moves the row.
+fn row_ui(
+    ui: &mut Ui,
+    rect: Rect,
+    index: usize,
+    host: HostId,
+    selected: bool,
+) -> (Ui, egui::Response) {
+    let id = ui.scope_id().with(("host", host));
+    let response = ui.interact(rect, id, Sense::click());
+    let background = rect.expand2(0.5 * ui.spacing().item_spacing).round_ui();
+    if index.is_multiple_of(2) {
+        ui.painter()
+            .rect_filled(background, 0.0, ui.visuals().faint_bg_color);
+    }
+    let mut line = ui.new_child(
+        UiBuilder::new()
+            .scope_id(id.with("cells"))
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    if selected {
+        let selection = ui.visuals().selection;
+        ui.painter().rect_filled(background, 0.0, selection.bg_fill);
+        line.visuals_mut().override_text_color = Some(selection.stroke.color);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(background, 0.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    (line, response)
+}
+
 /// Adjacent rows often repeat addresses, reasons, counters and rounded RTT.
 /// Columns have one width and font per draw. Selection can change the text color
 /// from row to row, so include it in the layout key.
-struct CellText<'a> {
+struct Cells<'a> {
     buf: &'a mut String,
     layouts: [Option<CellLayout>; Column::ALL.len()],
+    thresholds: &'a StateSettings,
+    now: SystemTime,
+    spark_scale_us: u32,
 }
 
 struct CellLayout {
@@ -1518,6 +1588,7 @@ struct CellLayout {
 
 fn value_label(
     ui: &mut Ui,
+    bounds: Rect,
     column: Column,
     value: &str,
     emphasis: Option<egui::Color32>,
@@ -1553,7 +1624,7 @@ fn value_label(
         if column.numeric() {
             job.halign = Align::RIGHT;
         } else {
-            job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width());
+            job.wrap = egui::text::TextWrapping::truncate_at_width(bounds.width());
         }
         text.append_to(
             &mut job,
@@ -1569,10 +1640,12 @@ fn value_label(
         });
         galley
     };
-    if column.numeric() {
-        // The cell already has a vertically centered, horizontal layout.
-        ui.add_space(ui.available_width() - galley.size().x);
-    }
+    let left = if column.numeric() {
+        bounds.right() - galley.size().x
+    } else {
+        bounds.left()
+    };
+    ui.add_space(left - ui.cursor().left());
     ui.label(galley);
 }
 
@@ -1583,17 +1656,18 @@ fn value_label(
 fn cell(
     ui: &mut Ui,
     column: Column,
+    bounds: Rect,
     row: &RowSnapshot,
     state: State,
-    thresholds: &StateSettings,
-    now: SystemTime,
-    text: &mut CellText<'_>,
+    cells: &mut Cells<'_>,
 ) {
-    let buf = &mut *text.buf;
+    let thresholds = cells.thresholds;
+    let buf = &mut *cells.buf;
     buf.clear();
     match column {
         Column::State => {
-            semantics::state_cell(ui, state).on_hover_ui(|ui| {
+            let mut cell = ui.new_child(UiBuilder::new().max_rect(bounds));
+            semantics::state_cell(&mut cell, state).on_hover_ui(|ui| {
                 ui.label(semantics::look(state).meaning);
                 let mut text = String::new();
                 semantics::thresholds(thresholds, &mut text);
@@ -1605,17 +1679,22 @@ fn cell(
             return;
         }
         Column::Spark => {
-            sparkline(ui, row, 0);
+            sparkline(ui, bounds, row, cells.spark_scale_us);
             return;
         }
         Column::StateSince => {
-            let age = now.duration_since(row.state_since).unwrap_or_default();
+            let age = cells
+                .now
+                .duration_since(row.state_since)
+                .unwrap_or_default();
             semantics::relative_age(age.as_secs(), buf);
-            let since = row.state_since;
-            ui.centered_and_justified(|ui| {
-                ui.label(buf.as_str()).on_hover_ui(|ui| {
-                    ui.label(format::rfc3339_local(since));
-                });
+            let mut cell = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(bounds)
+                    .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+            );
+            cell.label(buf.as_str()).on_hover_ui(|ui| {
+                ui.label(format::rfc3339_local(row.state_since));
             });
             return;
         }
@@ -1626,7 +1705,8 @@ fn cell(
             } else {
                 egui::RichText::new(text)
             };
-            let response = ui.add(egui::Label::new(text).truncate());
+            let mut cell = ui.new_child(UiBuilder::new().max_rect(bounds));
+            let response = cell.add(egui::Label::new(text).truncate());
             if let Some(addr) = addr {
                 response.on_hover_ui(|ui| {
                     ui.label(format!("{} - IP {addr}", row.target));
@@ -1689,11 +1769,12 @@ fn cell(
     }
     value_label(
         ui,
+        bounds,
         column,
         buf,
         emphasis(column, row, state, thresholds, ui.visuals().dark_mode),
         is_zero(column, row),
-        &mut text.layouts[column as usize],
+        &mut cells.layouts[column as usize],
     );
 }
 
@@ -1763,12 +1844,9 @@ pub fn spark_scale(max_us: u32) -> u32 {
 /// - Positions without a result are empty above a faint base line.
 ///
 /// The tooltip shows the probe under the pointer and the scale.
-fn sparkline(ui: &mut Ui, row: &RowSnapshot, fixed_us: u32) {
-    let size = Vec2::new(
-        ui.available_width().max(SPARK_LEN as f32),
-        ui.available_height(),
-    );
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+fn sparkline(ui: &mut Ui, mut rect: Rect, row: &RowSnapshot, fixed_us: u32) {
+    rect.set_width(rect.width().max(SPARK_LEN as f32));
+    let response = ui.allocate_rect(rect, Sense::hover());
     let dark = ui.visuals().dark_mode;
     let palette = crate::theme::palette(dark);
     let rect = rect.shrink2(Vec2::new(2.0, 3.0));
@@ -2321,7 +2399,15 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let mut last = None;
             let mut draw = |value, color, muted| {
-                value_label(ui, Column::Sent, value, color, muted, &mut last);
+                value_label(
+                    ui,
+                    ui.max_rect(),
+                    Column::Sent,
+                    value,
+                    color,
+                    muted,
+                    &mut last,
+                );
                 last.as_ref().unwrap().galley.clone()
             };
             let first = draw("0", None, false);
@@ -2347,7 +2433,7 @@ mod tests {
                 let mut last = None;
                 for color in [selected, None, selected] {
                     ui.visuals_mut().override_text_color = color;
-                    value_label(ui, column, "42", None, false, &mut last);
+                    value_label(ui, ui.max_rect(), column, "42", None, false, &mut last);
                     let galley = &last.as_ref().unwrap().galley;
                     assert_eq!(
                         galley.job.sections[0].format.color,
@@ -2367,7 +2453,15 @@ mod tests {
             let mut last = None;
             let value = "a long name for a narrow column";
             for _ in 0..2 {
-                value_label(ui, Column::Label, value, None, false, &mut last);
+                value_label(
+                    ui,
+                    ui.max_rect(),
+                    Column::Label,
+                    value,
+                    None,
+                    false,
+                    &mut last,
+                );
                 let galley = &last.as_ref().unwrap().galley;
                 assert!(galley.elided);
                 assert_eq!(galley.text(), value);
@@ -2401,6 +2495,7 @@ mod tests {
                         } else {
                             value_label(
                                 &mut cell,
+                                rect,
                                 Column::Sent,
                                 value,
                                 Some(color),
@@ -2779,7 +2874,7 @@ mod tests {
             ctx.set_visuals(crate::theme::visuals(dark));
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 ui.set_max_size(Vec2::new(124.0, 26.0));
-                sparkline(ui, &r, 100);
+                sparkline(ui, ui.max_rect(), &r, 100);
             });
             output.textures_delta.clear();
             let reply = crate::theme::palette(dark).spark;
@@ -2819,25 +2914,129 @@ mod tests {
         assert_eq!(spark_scale(1_100), spark_scale(1_900));
     }
 
+    fn table_frame(
+        ctx: &egui::Context,
+        table: &mut Table,
+        snap: &Snapshot,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, Pos2)> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 480.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                table.show(ui, snap, &StateSettings::default(), false, &HashSet::new());
+            });
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| {
+                let egui::Shape::Text(text) = s.shape else {
+                    return None;
+                };
+                let pos = text.visual_bounding_rect().center();
+                s.clip_rect
+                    .contains(pos)
+                    .then(|| (text.galley.text().to_owned(), pos))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn keyboard_scroll_reaches_both_ends_and_recovers_after_filtering() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.scroll_animation = egui::style::ScrollAnimation::none());
+        let snap = snapshot(
+            1,
+            (1..=2000)
+                .map(|id| row(id, &format!("host-{id}")))
+                .collect(),
+        );
+        let mut table = Table::new(&[]);
+        let frame = |table: &mut Table, events| {
+            table_frame(&ctx, table, &snap, events)
+                .into_iter()
+                .map(|(text, _)| text)
+                .filter(|text| text.starts_with("host-"))
+                .collect::<Vec<_>>()
+        };
+        frame(&mut table, vec![]);
+        for (key, id) in [
+            (egui::Key::End, 2000),
+            (egui::Key::Home, 1),
+            (egui::Key::End, 2000),
+        ] {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut table, vec![event(true)]);
+            frame(&mut table, vec![event(false)]);
+            let shown = frame(&mut table, vec![]);
+            assert_eq!(table.selection.ids, ids(&[id]));
+            assert!(shown.contains(&format!("host-{id}")), "{shown:?}");
+            assert!(shown.len() < 40);
+        }
+        table.filter.text = "missing".into();
+        assert!(frame(&mut table, vec![]).is_empty());
+        table.filter.text = "host-1234".into();
+        frame(&mut table, vec![]);
+        assert_eq!(frame(&mut table, vec![]), ["host-1234"]);
+    }
+
+    #[test]
+    fn late_columns_handle_row_clicks_and_range_selection() {
+        let ctx = egui::Context::default();
+        let snap = snapshot(
+            1,
+            (1..=5).map(|id| row(id, &format!("host-{id}"))).collect(),
+        );
+        let mut table = Table::new(&[]);
+        let labels = table_frame(&ctx, &mut table, &snap, vec![]);
+        let center = |label: &str| labels.iter().find(|(text, _)| text == label).unwrap().1;
+        let mut click = |host, column: Column, modifiers| {
+            let pos = Pos2::new(center(column.header()).x, center(host).y);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+                table_frame(
+                    &ctx,
+                    &mut table,
+                    &snap,
+                    vec![egui::Event::ModifiersChanged(modifiers), event],
+                );
+            }
+            table.selection.ids.clone()
+        };
+        assert_eq!(click("host-1", Column::Reason, Modifiers::NONE), ids(&[1]));
+        assert_eq!(
+            click("host-3", Column::Spark, Modifiers::COMMAND),
+            ids(&[1, 3])
+        );
+        assert_eq!(
+            click("host-5", Column::Sent, Modifiers::SHIFT),
+            ids(&[3, 4, 5])
+        );
+    }
+
     #[test]
     fn a_right_click_opens_the_menu_at_once_and_keeps_the_selection() {
         let rows: Vec<_> = (1..=5u64).map(|i| row(i, &format!("10.0.0.{i}"))).collect();
         let snap = snapshot(1, rows);
         let mut table = Table::new(&[]);
         let ctx = egui::Context::default();
-        let mut frame = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    table.show(ui, &snap, &StateSettings::default(), false, &HashSet::new());
-                });
-            });
-            output.textures_delta.clear();
-            format!("{:?}", output.shapes)
-        };
+        let mut frame = |events| table_frame(&ctx, &mut table, &snap, events);
         frame(vec![]);
         let pos = egui::pos2(60.0, 75.0);
         let button = |pressed| egui::Event::PointerButton {
@@ -2849,8 +3048,11 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(pos)]);
         frame(vec![button(true)]);
         frame(vec![button(false)]);
-        let shapes = frame(vec![]);
-        assert!(shapes.contains("Reset counters"), "the menu is open");
+        let labels = frame(vec![]);
+        assert!(
+            labels.iter().any(|(s, _)| s == "Reset counters"),
+            "the menu is open"
+        );
         assert!(table.selection.ids.is_empty(), "the selection stays");
     }
 
