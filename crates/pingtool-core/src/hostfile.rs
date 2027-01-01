@@ -17,6 +17,7 @@
 //! format of docs/spec.md section 8.3. The export writes them, so a restart keeps them.
 
 use std::collections::HashSet;
+use std::io::{Cursor, SeekFrom};
 
 use crate::model::{Family, HostConfigWithoutId, HostDefaults};
 use crate::target;
@@ -227,30 +228,35 @@ pub fn parse(text: &str, defaults: &HostDefaults) -> Parsed {
     let mut parsed = Parsed::default();
     let mut seen = HashSet::new();
     let mut first = true;
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .from_reader(Cursor::new(&[][..]));
+    let mut record = csv::StringRecord::new();
     for (index, text) in text.lines().enumerate() {
         let line = index as u64 + 1;
         let trimmed = text.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        // One CSV reader for each line gives a correct line number for each error. A field
-        // in quotes cannot have a line break.
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .flexible(true)
-            .trim(csv::Trim::All)
-            .from_reader(trimmed.as_bytes());
-        let record = match reader.records().next() {
-            Some(Ok(record)) => record,
-            Some(Err(err)) => {
+        // Reuse the parser and buffers. Reset even after an empty record so a
+        // quoted field can never consume the next physical line.
+        *reader.get_mut() = Cursor::new(trimmed.as_bytes());
+        match reader
+            .seek_raw(SeekFrom::Start(0), csv::Position::new())
+            .and_then(|()| reader.read_record(&mut record))
+        {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(err) => {
                 parsed.errors.push(LineError {
                     line,
                     message: format!("The line was not valid CSV: {err}"),
                 });
                 continue;
             }
-            None => continue,
-        };
+        }
         let is_header = first
             && record
                 .get(0)
@@ -433,6 +439,31 @@ fw01.cyberdyne.example,core firewall
             (250, 400, 1400, 3, true)
         );
         assert!(parsed.hosts[1].dont_fragment);
+    }
+
+    #[test]
+    fn csv_lines_are_independent_when_reusing_the_reader() {
+        let input = concat!(
+            "  # comment\r\n\u{feff}target,label\r\n",
+            "192.0.2.1,\"one, two\",200,300,32,1,1,v4,1\n",
+            "192.0.2.2,\"ends at the newline\n",
+            "192.0.2.3\n\u{feff}\n\n",
+            "192.0.2.4,,invalid\n",
+            "  192.0.2.5,  edge  \r\n",
+            "192.0.2.3",
+        );
+        let parsed = parse_default(input);
+        assert_eq!(parsed.errors.len(), 1);
+        assert_eq!(parsed.errors[0].line, 8);
+        assert_eq!(parsed.duplicates, 1);
+        assert_eq!(parsed.hosts.len(), 4);
+        assert_eq!(parsed.hosts[0].label.as_deref(), Some("one, two"));
+        assert_eq!(
+            parsed.hosts[1].label.as_deref(),
+            Some("ends at the newline")
+        );
+        assert_eq!(parsed.hosts[2], parse_default("192.0.2.3").hosts[0]);
+        assert_eq!(parsed.hosts[3].label.as_deref(), Some("edge"));
     }
 
     #[test]
