@@ -31,13 +31,18 @@ for address in 127.0.0.1 ::1; do
     grep -Fq "\"target\":\"$address\",\"from\":\"PENDING\",\"to\":\"UP\"" cli.jsonl
 done
 
-# Give the GUI a fresh event directory so CLI results cannot satisfy these checks.
+# Releases through 0.2.3 can send the first probe before opening the event log.
+# Start with a third loopback address so both tested targets get their own later
+# time slots. Use a fresh log directory for the GUI.
+{ echo '127.0.0.2,startup'; cat hosts.csv; } > gui.csv
 export XDG_DATA_HOME="$HOME/gui-data"
 timeout 30 xvfb-run -a -s '-screen 0 1440x900x24' "$bin/pingtool" \
-    --hosts hosts.csv --quit-after 5 --screenshot "$HOME/window.ppm"
+    --hosts gui.csv --quit-after 5 --screenshot "$HOME/window.ppm"
 test "$(head -n 1 window.ppm)" = P6
 # The smallest supported window is 640 by 400, with three bytes per pixel.
 test "$(wc -c < window.ppm)" -gt "$((640 * 400 * 3))"
+cat "$XDG_DATA_HOME/pingtool"/events-*.csv > gui-events.csv
+cat gui-events.csv
 for address in 127.0.0.1 ::1; do
-    grep -F ",$address,PENDING,UP," "$XDG_DATA_HOME/pingtool"/events-*.csv
+    grep -Fq ",$address,PENDING,UP," gui-events.csv
 done
