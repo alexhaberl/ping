@@ -386,6 +386,16 @@ They need user namespaces (`unshare -rn`).
 Strict mode fails the run if any test is skipped, as in CI.
 The loss test also needs `tc` and the kernel module `sch_netem`.
 
+To test a Linux release, put the archive and its `.sha256` file in the same directory.
+Run this command on a Linux host with Docker, using the file name of your package:
+
+    sh tests/linux/run.sh dist/pingtool-VERSION-linux-x86_64.tar.gz
+
+CI runs the same test for x86_64 and aarch64. It installs the package as an ordinary
+user on Debian 12, Ubuntu 22.04 and Fedora 45. It checks the desktop entry and icons,
+then verifies that the installed CLI and GUI both report `127.0.0.1` and `::1` as UP.
+The GUI runs under Xvfb with Mesa software rendering. No host display is needed.
+
 To make the screenshots in `docs/screenshots/` again:
 
     cargo build -p pingtool-gui
