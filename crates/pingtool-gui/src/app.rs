@@ -357,7 +357,9 @@ impl App {
         // The engine thread calls this after each publish. It is the only cause of a
         // repaint other than user input and the watchdog of `stale_limit`.
         let repaint = Box::new(move || ctx.request_repaint());
-        let result = Engine::start(settings.clone(), hosts, repaint);
+        // The first loopback reply can arrive while the window is still being
+        // set up. Queue logging before the hosts so its transition reaches CSV.
+        let result = Engine::start(settings.clone(), Vec::new(), repaint);
         let mut app = Self::without_engine(settings);
         app.hosts_file = hosts_file;
         app.settings_file = settings_file;
@@ -374,6 +376,7 @@ impl App {
             Ok(engine) => {
                 tracing::info!(backend = %engine.backend_info(), "The engine started");
                 engine.send(Command::SetEventDir(event_dir));
+                engine.send(Command::Add(hosts));
                 app.engine = Some(engine);
             }
             Err(err) => {

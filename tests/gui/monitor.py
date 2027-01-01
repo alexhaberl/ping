@@ -89,18 +89,21 @@ def run(binary, theme, home, output):
         raise ValueError(f"{log}: missing GUI timing report")
     print(theme, report, flush=True)
     fields = dict(re.findall(r"(\w+)=([\d.]+)", report))
+    saved = output / f"{theme}.ppm"
+    shutil.copyfile(image, saved)
+    check_summary(saved, theme)
     states = {}
     for path in sorted((home / "data" / "pingtool").glob("events-*.csv")):
         with path.open(newline="") as events:
             for event in csv.DictReader(events):
                 states[event["target"]] = event["to"]
     up = {host for host, state in states.items() if state == "UP"}
-    if up != set(targets) or int(fields["frames"]) < 20 or int(fields["snapshots"]) < 20:
-        raise ValueError(f"{theme}: incomplete monitoring run, {len(up)} hosts reached UP")
+    if int(fields["frames"]) < 20 or int(fields["snapshots"]) < 20:
+        raise ValueError(f"{theme}: too few frames or snapshots")
+    if up != set(targets):
+        missing = [host for host in targets if host not in up]
+        raise ValueError(f"{theme}: {len(up)} hosts UP, first missing targets: {missing[:10]}")
     print(f"{theme}: {len(up)} hosts UP")
-    saved = output / f"{theme}.ppm"
-    shutil.copyfile(image, saved)
-    check_summary(saved, theme)
     if float(fields["max_ms"]) >= 8 or int(fields["over_8ms"]):
         raise ValueError(f"{theme}: UI frame time reached 8 ms")
 
