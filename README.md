@@ -270,6 +270,8 @@ If you then apply new settings, the GUI first copies the old file to `settings.t
 If lines of `hosts.csv` are not valid, the GUI shows the errors and copies the file to `hosts.csv.bak` before the next write.
 
 An events file has the header `time,id,target,from,to,reason` and one line for each state change.
+With `log.csv` enabled, the GUI starts logging before it adds the initial hosts.
+This includes the first transition to `UP` even when a host replies immediately.
 The time is in local time with the UTC offset, for example `2026-11-26T14:03:11.204+01:00`.
 A new file starts at local midnight.
 
@@ -360,13 +362,28 @@ To test:
 
     cargo test --workspace
 
+To check the Linux release GUI with 2,000 loopback hosts, install Python 3, Xvfb,
+xauth, Mesa and the X11 libraries (including `libxkbcommon-x11-0` on Debian
+and Ubuntu). Run the following commands as a regular user with
+[ping socket access](#permission-on-linux).
+
+    cargo build --release --locked -p pingtool-gui
+    python3 tests/gui/monitor.py target/release/pingtool target/gui-check
+
+The test uses temporary settings and sorts the table by RTT. It runs each theme
+for 20 seconds, checks that the event log shows all 2,000 hosts as `UP` and checks
+the seven summary symbols in grayscale. Each UI frame must take less than 8 ms,
+including the first table layout. The measurement excludes GPU work.
+The output directory contains `light.ppm`, `dark.ppm` and a timing log for each theme.
+
 On Linux, build the debug CLI and run the network namespace tests:
 
-    cargo build -p pingtool-cli
-    tests/netns/run-all.sh target/debug/pingtool-cli
+    cargo build --locked -p pingtool-cli
+    PINGTOOL_NETNS_STRICT=1 tests/netns/run-all.sh target/debug/pingtool-cli
 
 The tests in `tests/netns/` need no root.
 They need user namespaces (`unshare -rn`).
+Strict mode fails the run if any test is skipped, as in CI.
 The loss test also needs `tc` and the kernel module `sch_netem`.
 
 To make the screenshots in `docs/screenshots/` again:

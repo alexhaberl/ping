@@ -423,6 +423,7 @@ An event is a state change or an address change:
 
 - The GUI shows the newest 1000 events.
 - If `log.csv` is true, a writer thread appends each event to `events-YYYY-MM-DD.csv` in the data directory.
+- The GUI queues the event directory before the initial hosts so that the writer receives their first state changes.
 - Timestamps in the file are RFC 3339 with the UTC offset, for example `2026-11-26T14:03:11.204+01:00`.
 
 ## 5. States
@@ -683,6 +684,7 @@ All modal dialogs use one component (`dialog.rs`, ADR-013):
 - Do not request a repaint in a loop. Repaint comes from the engine callback and from user input.
   The one exception: while a state change highlight shows, the table asks for a repaint after 250 ms. This ends 2 s after the last change.
 - Show the frame time in a debug overlay (View, Debug) in debug and release builds.
+- Measure the time in `App::draw`, including the first table layout. Tessellation and GPU rendering are outside this measurement. See section 10.3 for the frame budget.
 
 ## 8. Platform integration
 
@@ -854,6 +856,10 @@ The engine takes a `Clock` trait and a `Backend` trait, so these tests use fakes
   Expect a loss window of 10 % plus or minus 3 %, and RTT 20 ms plus or minus 1 ms.
 - Unreachable: an address in an unused subnet behind the veth pair, with a route that the peer rejects with `ip route add prohibit`. Expect `DOWN` with an ICMP reason.
 - Permission: with `ping_group_range` set to `1 0` in the namespace and no capability, `pingtool-cli run` must exit with status 2.
+- Run `tests/netns/run-all.sh` with `PINGTOOL_NETNS_STRICT=1` in CI. The suite checks unreachable destinations with both datagram and raw sockets, missing permissions, and packet loss and delay. A skipped case fails the run.
+- `tests/gui/monitor.py` runs the x86_64 Linux release GUI under Xvfb with software OpenGL.
+  For each theme, it monitors 2000 loopback targets sorted by RTT for 20 s and checks that the event log shows all targets as `UP`.
+  It checks all seven summary symbols in grayscale at 1280 × 800 and 1× scale. The maximum UI frame time must meet section 10.3.
 
 ### 10.3 Performance targets
 

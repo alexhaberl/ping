@@ -25,7 +25,7 @@ Integration tests against a real kernel path with known loss and delay.
   - unreachable with raw sockets (PINGTOOL_RAW=1): passed. This also tests the raw backend and its error path.
   - permission: passed. pingtool-cli run stopped with exit status 2 and the text with ping_group_range and cap_net_raw.
   - loss and delay: SKIPPED, because tc (iproute2) and sch_netem are not on this machine. The parsing and the limits of the script were tested with sample lines only.
-- Open: run loss_delay.sh once. The CI job netns loads sch_netem, permits user namespaces, and fails if a test skips. It needs a push of main, or tc and sch_netem on this machine.
+- The strict CI job loads sch_netem, permits user namespaces and treats a skipped case as a failure. The [P05 verification](../phases/P05-m4-icmp-errors-ttl-and-df-ipv6-continuou.md#verification) covers all four cases.
 - In a new network namespace, ping_group_range is '1 0', and a user namespace cannot write '1 0' (group 1 is not mapped). The permission test uses the default and removes CAP_NET_RAW with setpriv.
 - CI run 45878208333 (ubuntu-latest, sch_netem loaded, user namespaces permitted, PINGTOOL_NETNS_STRICT=1): all 4 tests passed, none skipped. Also in run 45877658131.
 - Loss and delay in CI (limits: loss 10 % plus or minus 3 %, RTT 20 ms plus or minus 1 ms): run 45878208333 gave a mean loss window of 10.90 % and a mean Avg 10 of 20.00 ms. Run 45877658131 gave 9.30 % and 20.00 ms.

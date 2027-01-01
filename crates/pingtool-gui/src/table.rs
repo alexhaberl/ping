@@ -267,16 +267,30 @@ fn fit_width(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> f32 {
         Column::Target | Column::TargetIp | Column::Label | Column::Name => {
             let cap = column.max_fit();
             let mut widest: f32 = 0.0;
+            let mut longest_ipv4 = "";
             for row in rows {
                 let text = match column {
                     Column::Label => row.label.as_deref().unwrap_or(format::MISSING),
                     Column::Name => row.rev_name.as_deref().unwrap_or(format::MISSING),
                     _ => &row.target,
                 };
+                // IPv4 literals have three dots and tabular digits. Shape the
+                // longest one once, instead of laying out thousands of addresses.
+                if matches!(column, Column::Target | Column::TargetIp)
+                    && text.parse::<std::net::Ipv4Addr>().is_ok()
+                {
+                    if text.len() > longest_ipv4.len() {
+                        longest_ipv4 = text;
+                    }
+                    continue;
+                }
                 widest = widest.max(text_width(ui, text, body.clone()));
                 if widest >= cap {
                     break;
                 }
+            }
+            if !longest_ipv4.is_empty() && widest < cap {
+                widest = widest.max(text_width(ui, longest_ipv4, body.clone()));
             }
             widest
         }
@@ -285,6 +299,10 @@ fn fit_width(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> f32 {
             let mut widest = text_width(ui, "000.000.000.000", mono.clone());
             let mut buf = String::new();
             for addr in rows.iter().filter_map(|r| r.addr) {
+                // The monospace template already covers every IPv4 address.
+                if addr.is_ipv4() {
+                    continue;
+                }
                 buf.clear();
                 let _ = write!(buf, "{addr}");
                 widest = widest.max(text_width(ui, &buf, mono.clone()));
@@ -2135,6 +2153,108 @@ mod tests {
         }
         assert_eq!(table.view.order.len(), 2000);
         assert_eq!(snap.rows[table.view.order[0]].last_rtt_us, Some(0));
+    }
+
+    #[test]
+    fn ipv4_fit_matches_measuring_every_address() {
+        let rows: Vec<_> = (1..=2000)
+            .map(|i| row(i, &format!("127.0.{}.{}", i / 256, i % 256)))
+            .chain((100..=255).map(|i| row(i + 2000, &format!("{i}.{i}.{i}.{i}"))))
+            .collect();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for col in [Column::Target, Column::TargetIp, Column::Ip] {
+                let font = if col == Column::Ip {
+                    egui::TextStyle::Monospace
+                } else {
+                    egui::TextStyle::Body
+                }
+                .resolve(ui.style());
+                for hosts in [&rows[..2000], rows.as_slice()] {
+                    let expected = hosts
+                        .iter()
+                        .map(|r| (text_width(ui, &r.target, font.clone()) + CELL_PAD).ceil())
+                        .fold(fit_width(ui, col, &[]), f32::max);
+                    assert_eq!(fit_width(ui, col, hosts), expected, "{col:?}");
+                }
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn monitoring_keeps_the_headers_fixed_and_the_state_labels_visible() {
+        use pingtool_core::model::ThemeMode;
+
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, mode);
+            let mut table = Table::new(&[]);
+            table.sort_by(Column::Rtt);
+            let mut snap = snapshot(1, (0..2000).map(|i| row(i, &format!("host-{i}"))).collect());
+            let mut baseline = None;
+            for frame in 0..8 {
+                snap.seq += 1;
+                // Change the sort order and the values, but keep the same hosts.
+                let count = snap.rows.len();
+                for (i, r) in snap.rows.iter_mut().enumerate() {
+                    let rank = (i + frame * 97) % count;
+                    r.state = State::ALL[rank % State::COUNT];
+                    r.sent = 10u64.pow(frame as u32);
+                    r.last_rtt_us = Some((rank * (frame + 1) * 1000) as u32);
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let result = table.show(
+                            ui,
+                            &snap,
+                            &StateSettings::default(),
+                            false,
+                            &HashSet::new(),
+                        );
+                        assert!(!result.widths_changed);
+                    });
+                });
+                output.textures_delta.clear();
+                assert_eq!(table.view.order.len(), 2000);
+                assert_eq!(snap.rows[table.view.order[0]].last_rtt_us, Some(0));
+                if frame < 2 {
+                    continue; // Let egui finish its initial layout.
+                }
+                // Check the actual painted positions, not just the cached widths.
+                let mut headers = Vec::new();
+                let mut labels = HashSet::new();
+                for shape in &output.shapes {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        continue;
+                    };
+                    let label = text.galley.text();
+                    if table.columns.iter().any(|c| c.header() == label) {
+                        headers.push((label.to_owned(), text.pos.x));
+                    }
+                    // The first seven rows contain every state. The last row
+                    // can be partly outside the viewport.
+                    if semantics::REGISTRY.iter().any(|look| look.label == label)
+                        && labels.insert(label)
+                    {
+                        assert!(!text.galley.elided, "{label}");
+                        assert!(
+                            shape.clip_rect.contains_rect(text.visual_bounding_rect()),
+                            "{label} {:?} not in {:?}",
+                            text.visual_bounding_rect(),
+                            shape.clip_rect
+                        );
+                    }
+                }
+                assert_eq!(headers.len(), table.columns.len());
+                assert_eq!(labels.len(), State::COUNT);
+                assert_eq!(&headers, baseline.get_or_insert_with(|| headers.clone()));
+            }
+        }
     }
 
     /// Draws `frames` frames of `snap` and returns the outputs.
