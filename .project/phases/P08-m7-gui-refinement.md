@@ -1,7 +1,7 @@
 ---
 id: P08
 title: M7 GUI refinement
-status: in_progress
+status: done
 ---
 
 ## Goal
@@ -19,3 +19,10 @@ Review items not adopted:
 - The review palette for state colors: the spec 6.1 colors stay.
 - Headers without units: spec 6.2 requires the unit.
 - A frozen State column: the table has no horizontal scroll. Reason is the remainder column.
+
+### Verification
+
+- F028 through F033 are done. The table test draws 2,000 rows with changing RTT order, counters and states in both themes. It checks the painted header positions and the full, unclipped label of each of the seven states.
+- The first layout measured thousands of IPv4 strings and took over 16 ms. The table now measures the longest IPv4 literal once and uses the existing monospace IPv4 template for the IP column. A test compares the result with individual measurements.
+- `tests/gui/monitor.py` ran the Linux x86_64 release GUI on Debian 12 with Xvfb and software OpenGL. Each theme monitored 2,000 loopback hosts for 20 seconds, sorted by RTT. All 2,000 reached UP. The screenshot check distinguished all seven summary symbols in grayscale in both themes.
+- Both runs drew 179 frames. The maximum UI time, including the first table layout, was 1.79 ms in the light theme and 3.42 ms in the dark theme. No frame reached the 8 ms limit of spec 10.3. The measurement covers `App::draw` and excludes tessellation and GPU work.

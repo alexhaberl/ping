@@ -358,6 +358,19 @@ To test:
 
     cargo test --workspace
 
+To check the Linux release GUI with 2,000 loopback hosts, install Python 3, Xvfb,
+xauth, Mesa and the X11 libraries (including `libxkbcommon-x11-0` on Debian
+and Ubuntu). Run as a user with ping socket access:
+
+    cargo build --release --locked -p pingtool-gui
+    python3 tests/gui/monitor.py target/release/pingtool target/gui-check
+
+The test uses temporary settings and sorts the table by RTT. It checks that all
+2,000 hosts reach UP, that the seven state symbols remain distinct in grayscale,
+and that each UI frame takes less than 8 ms. It runs each theme for 20 seconds
+and saves the renderer screenshots and timing logs in the output directory.
+The times cover the UI code, including the first table layout, and exclude GPU work.
+
 On Linux, build the debug CLI and run the network namespace tests:
 
     cargo build -p pingtool-cli

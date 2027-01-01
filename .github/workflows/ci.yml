@@ -71,6 +71,13 @@ jobs:
           cargo zigbuild --release --locked
           -p ${{ matrix.package }}
           --target ${{ matrix.target }}${{ matrix.glibc }}
+      - name: Check both themes and 2000 hosts under Xvfb
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libxkbcommon-x11-0 \
+            libegl1 libegl-mesa0 libgl1 libglx-mesa0 libgl1-mesa-dri libxcursor1 libxi6 libxrandr2
+          python3 tests/gui/monitor.py target/${{ matrix.target }}/release/pingtool target/gui-check
       - name: Check linked libraries
         run: |
           binary=target/${{ matrix.target }}/release/${{ matrix.binary }}
