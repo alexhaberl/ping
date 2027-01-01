@@ -235,9 +235,9 @@ pub fn target_ip(row: &RowSnapshot) -> (&str, Option<IpAddr>) {
 }
 
 /// Returns the width of `text` in `font` in points.
-fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+fn text_width(ui: &Ui, text: impl Into<String>, font: egui::FontId) -> f32 {
     ui.fonts_mut(|f| {
-        f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+        f.layout_no_wrap(text.into(), font, egui::Color32::PLACEHOLDER)
             .size()
             .x
     })
@@ -296,7 +296,15 @@ fn fit_widths(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> (f32, f32) {
                     }
                     continue;
                 }
-                widest = widest.max(text_width(ui, text, body.clone()));
+                // The bundled font uses tabular digits. Let egui reuse the layout
+                // of numbered hostnames and IPv6 addresses with the same pattern.
+                // Keep user labels and reverse DNS results literal.
+                let template = if matches!(column, Column::Target | Column::TargetIp) {
+                    text.replace(|c: char| c.is_ascii_digit(), "0")
+                } else {
+                    text.to_owned()
+                };
+                widest = widest.max(text_width(ui, template, body.clone()));
                 if widest >= cap {
                     break;
                 }
@@ -307,23 +315,27 @@ fn fit_widths(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> (f32, f32) {
             return (width(widest), width(0.0).max(TEXT_MIN));
         }
         Column::Ip => {
-            let cap = column.max_fit();
-            let mut widest = text_width(ui, "000.000.000.000", mono.clone());
-            let minimum = width(widest);
+            const IPV4: &str = "000.000.000.000";
+            let minimum = width(text_width(ui, IPV4, mono.clone()));
+            // The address column uses monospace. Only the longest formatted
+            // IPv6 address can need more space than the IPv4 template.
+            let mut longest = String::new();
             let mut buf = String::new();
             for addr in rows.iter().filter_map(|r| r.addr) {
-                // The monospace template already covers every IPv4 address.
-                if addr.is_ipv4() {
-                    continue;
-                }
-                buf.clear();
-                let _ = write!(buf, "{addr}");
-                widest = widest.max(text_width(ui, &buf, mono.clone()));
-                if widest >= cap {
-                    break;
+                if addr.is_ipv6() {
+                    buf.clear();
+                    let _ = write!(buf, "{addr}");
+                    if buf.len() > longest.len() {
+                        longest.clone_from(&buf);
+                    }
                 }
             }
-            return (width(widest), minimum);
+            let start = if longest.len() > IPV4.len() {
+                width(text_width(ui, longest, mono))
+            } else {
+                minimum
+            };
+            return (start, minimum);
         }
         _ => column
             .template()
@@ -2278,10 +2290,16 @@ mod tests {
     }
 
     #[test]
-    fn ipv4_fit_matches_measuring_every_address() {
-        let rows: Vec<_> = (1..=2000)
+    fn fit_matches_measuring_every_address_and_numbered_target() {
+        let ipv4: Vec<_> = (1..=2000)
             .map(|i| row(i, &format!("127.0.{}.{}", i / 256, i % 256)))
             .chain((100..=255).map(|i| row(i + 2000, &format!("{i}.{i}.{i}.{i}"))))
+            .collect();
+        let ipv6: Vec<_> = (1..=2000)
+            .map(|i| row(i, &format!("2001:db8:0:cafe:abcd:9876:a:{i:x}")))
+            .collect();
+        let names: Vec<_> = (1..=2000)
+            .map(|i| row(i, &format!("sw-{i:04}.example.test")))
             .collect();
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -2292,12 +2310,18 @@ mod tests {
                     egui::TextStyle::Body
                 }
                 .resolve(ui.style());
-                for hosts in [&rows[..2000], rows.as_slice()] {
+                for hosts in [&ipv4[..2000], &ipv4[..], &ipv6[..], &names[..]] {
                     let expected = hosts
                         .iter()
-                        .map(|r| (text_width(ui, &r.target, font.clone()) + CELL_PAD).ceil())
+                        .filter(|r| col != Column::Ip || r.addr.is_some())
+                        .map(|r| {
+                            let text = text_width(ui, r.target.as_ref(), font.clone());
+                            (text.min(col.max_fit()) + CELL_PAD).ceil()
+                        })
                         .fold(fit_widths(ui, col, &[]).0, f32::max);
-                    assert_eq!(fit_widths(ui, col, hosts).0, expected, "{col:?}");
+                    let (start, min) = fit_widths(ui, col, hosts);
+                    assert_eq!(start, expected, "{col:?}");
+                    assert_eq!(min, fit_widths(ui, col, &[]).1);
                 }
             }
         });
