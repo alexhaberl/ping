@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use egui::{Align, Layout, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
@@ -1055,6 +1056,10 @@ impl Table {
             spark_scale_ms,
             ..
         } = self;
+        let mut text = CellText {
+            buf,
+            numbers: Default::default(),
+        };
         let spark_scale_us = spark_scale_ms.saturating_mul(1000);
         builder
             .header(row_height, |mut header| {
@@ -1117,7 +1122,7 @@ impl Table {
                             if column == Column::Spark {
                                 sparkline(ui, row, spark_scale_us);
                             } else {
-                                cell(ui, column, row, state, thresholds, now, buf);
+                                cell(ui, column, row, state, thresholds, now, &mut text);
                             }
                             if stale {
                                 semantics::hatch(ui.painter(), ui.max_rect(), dark);
@@ -1131,18 +1136,18 @@ impl Table {
                     // A right click opens the menu at once. On a selected row, the menu acts on
                     // the selection. On another row, it acts on that host only, and the
                     // selection stays.
-                    let (target, title) = if selected && selected_count > 1 {
-                        (
-                            MenuTarget::Selection,
-                            format!("{selected_count} selected hosts"),
-                        )
-                    } else if selected {
-                        (MenuTarget::Selection, row.target.to_string())
-                    } else {
-                        (MenuTarget::Host(row.id), row.target.to_string())
-                    };
                     response.context_menu(|ui| {
-                        if let Some(chosen) = context_menu(ui, &title) {
+                        let target = if selected {
+                            MenuTarget::Selection
+                        } else {
+                            MenuTarget::Host(row.id)
+                        };
+                        let title = if selected && selected_count > 1 {
+                            &format!("{selected_count} selected hosts")
+                        } else {
+                            row.target.as_ref()
+                        };
+                        if let Some(chosen) = context_menu(ui, title) {
                             action = Some((chosen, target));
                             ui.close();
                         }
@@ -1431,14 +1436,63 @@ fn header_cell(ui: &mut Ui, column: Column, sort: Sort) -> egui::Response {
     }
 }
 
-/// Shows `text` right-aligned.
-fn right(ui: &mut Ui, text: egui::RichText) {
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.label(text);
-    });
+/// Adjacent rows often have identical counters, loss or rounded RTT. Keep one
+/// layout per column for this draw only, so zoom and theme changes apply at once.
+struct CellText<'a> {
+    buf: &'a mut String,
+    numbers: [Option<Number>; Column::ALL.len()],
 }
 
-/// Draws one cell. `buf` is a text buffer that the function uses again for each cell.
+struct Number {
+    galley: Arc<egui::Galley>,
+    emphasis: Option<egui::Color32>,
+    muted: bool,
+}
+
+fn right(
+    ui: &mut Ui,
+    value: &str,
+    emphasis: Option<egui::Color32>,
+    muted: bool,
+    last: &mut Option<Number>,
+) {
+    let galley = if let Some(old) = last
+        && old.emphasis == emphasis
+        && old.muted == muted
+        && old.galley.text() == value
+    {
+        old.galley.clone()
+    } else {
+        let mut text = egui::RichText::new(value).monospace();
+        if let Some(color) = emphasis {
+            text = text.color(color).strong();
+        } else if muted {
+            text = text.color(crate::theme::palette(ui.visuals().dark_mode).text_muted);
+        }
+        let mut job = egui::text::LayoutJob {
+            halign: Align::RIGHT,
+            ..Default::default()
+        };
+        text.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            ui.text_valign(),
+        );
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        *last = Some(Number {
+            galley: galley.clone(),
+            emphasis,
+            muted,
+        });
+        galley
+    };
+    // The cell already has a vertically centered, horizontal layout.
+    ui.add_space(ui.available_width() - galley.size().x);
+    ui.label(galley);
+}
+
+/// Draws one cell.
 ///
 /// `state` is the state to show. With an old snapshot it is `STALE`, so that no row shows a
 /// state as if it were current.
@@ -1449,8 +1503,9 @@ fn cell(
     state: State,
     thresholds: &StateSettings,
     now: SystemTime,
-    buf: &mut String,
+    text: &mut CellText<'_>,
 ) {
+    let buf = &mut *text.buf;
     buf.clear();
     match column {
         Column::State => {
@@ -1548,21 +1603,22 @@ fn cell(
             None => buf.push_str(format::MISSING),
         },
     }
-    let mut text = if column.monospace() {
+    if column.numeric() {
+        right(
+            ui,
+            buf,
+            emphasis(column, row, state, thresholds, ui.visuals().dark_mode),
+            is_zero(column, row),
+            &mut text.numbers[column as usize],
+        );
+        return;
+    }
+    let text = if column.monospace() {
         egui::RichText::new(buf.as_str()).monospace()
     } else {
         egui::RichText::new(buf.as_str())
     };
-    if let Some(color) = emphasis(column, row, state, thresholds, ui.visuals().dark_mode) {
-        text = text.color(color).strong();
-    } else if is_zero(column, row) {
-        text = text.color(crate::theme::palette(ui.visuals().dark_mode).text_muted);
-    }
-    if column.numeric() {
-        right(ui, text);
-    } else {
-        ui.add(egui::Label::new(text).truncate());
-    }
+    ui.add(egui::Label::new(text).truncate());
 }
 
 /// Returns the color of a value that caused the state of the row, or `None`.
@@ -2121,6 +2177,71 @@ mod tests {
         );
         table.sort_by(Column::Spark);
         assert_eq!(table.sort.column, Column::Rtt);
+    }
+
+    #[test]
+    fn adjacent_numbers_reuse_only_matching_text_and_style() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut last = None;
+            let mut draw = |value, color, muted| {
+                right(ui, value, color, muted, &mut last);
+                last.as_ref().unwrap().galley.clone()
+            };
+            let first = draw("0", None, false);
+            assert!(Arc::ptr_eq(&first, &draw("0", None, false)));
+            let muted = draw("0", None, true);
+            assert_ne!(
+                first.job.sections[0].format.color,
+                muted.job.sections[0].format.color
+            );
+            let alert = draw("0", Some(egui::Color32::RED), true);
+            assert_eq!(alert.job.sections[0].format.color, egui::Color32::RED);
+            assert_eq!(draw("1", Some(egui::Color32::RED), true).text(), "1");
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn numeric_labels_keep_their_painted_position_in_narrow_and_wide_cells() {
+        let ctx = egui::Context::default();
+        for width in [MIN_WIDTH, 96.0] {
+            for value in ["0", "12.34", "1000000000"] {
+                let paint = |nested: bool| {
+                    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        let rect =
+                            Rect::from_min_size(Pos2::new(30.0, 40.0), Vec2::new(width, 24.0));
+                        let mut cell = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        let color = egui::Color32::RED;
+                        if nested {
+                            cell.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(value).monospace().color(color).strong(),
+                                );
+                            });
+                        } else {
+                            right(&mut cell, value, Some(color), false, &mut None);
+                        }
+                    });
+                    output.textures_delta.clear();
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == value => {
+                                Some(t.visual_bounding_rect())
+                            }
+                            _ => None,
+                        })
+                        .expect("numeric label")
+                };
+                assert_eq!(paint(false), paint(true), "{value} at width {width}");
+            }
+        }
     }
 
     #[test]
