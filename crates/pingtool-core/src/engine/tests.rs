@@ -204,6 +204,22 @@ fn transitions(snapshot: &Snapshot) -> Vec<(State, State)> {
 }
 
 #[test]
+fn send_deviation_at_the_last_bucket_boundary() {
+    use crate::snapshot::SendDeviation::{AtLeast, AtMost};
+
+    for (delay_us, expected) in [
+        (6_299, AtMost(6_300)),
+        (6_300, AtLeast(6_300)),
+        (50_000, AtLeast(6_300)),
+    ] {
+        let mut rig = rig(&[A]);
+        rig.clock.advance(Duration::from_micros(delay_us));
+        let diag = rig.snap().diag;
+        assert_eq!(diag.send_dev_percentile_us(100.0), Some(expected));
+    }
+}
+
+#[test]
 fn add_and_first_reply() {
     let mut rig = rig(&[A]);
     let row = rig.row(0);

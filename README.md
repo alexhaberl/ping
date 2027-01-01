@@ -158,6 +158,8 @@ With `--format jsonl`, it prints one JSON object for each state change.
 
 `pingtool-cli bench` pings `N` addresses in `127.0.0.0/8`, from `127.0.0.1` up.
 It prints how exact the send times were, the replies for each second, the CPU time, and the peak memory.
+The send time percentiles and maximum are bounds from a histogram with 0.1 ms steps.
+The last bucket covers all deviations of 6.3 ms or more, shown as `>= 6.3 ms`.
 
 `pingtool-cli` prints the table, the JSON lines, and the bench results to stdout.
 It prints the socket type, the lines of the host list with an error, and the errors to stderr.
