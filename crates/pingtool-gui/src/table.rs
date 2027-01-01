@@ -243,17 +243,23 @@ fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
     })
 }
 
-/// Returns the start width of `column`: the header with the sort triangle, or the widest
-/// value, plus the cell padding.
+/// Returns the start width and the minimum width in a narrow window. Measure
+/// the header, fixed templates and state labels just once for both widths.
 ///
 /// The function measures text. Call it only when the columns or the hosts change, never
 /// for each snapshot.
-fn fit_width(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> f32 {
+fn fit_widths(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> (f32, f32) {
     let body = egui::TextStyle::Body.resolve(ui.style());
     let mono = egui::TextStyle::Monospace.resolve(ui.style());
     let text_height = ui.text_style_height(&egui::TextStyle::Body);
     let triangle = text_height * 0.45 + 4.0 + ui.spacing().item_spacing.x;
     let header = text_width(ui, column.header(), body.clone()) + triangle;
+    let width = |content: f32| {
+        (header.max(content) + CELL_PAD)
+            .min(column.max_fit() + CELL_PAD)
+            .max(MIN_WIDTH)
+            .ceil()
+    };
     let content = match column {
         Column::State => {
             let label = semantics::REGISTRY
@@ -269,12 +275,17 @@ fn fit_width(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> f32 {
             let cap = column.max_fit();
             let mut widest: f32 = 0.0;
             let mut longest_ipv4 = "";
+            let mut previous = None;
             for row in rows {
                 let text = match column {
                     Column::Label => row.label.as_deref().unwrap_or(format::MISSING),
                     Column::Name => row.rev_name.as_deref().unwrap_or(format::MISSING),
                     _ => &row.target,
                 };
+                if previous == Some(text) {
+                    continue;
+                }
+                previous = Some(text);
                 // IPv4 literals have three dots and tabular digits. Shape the
                 // longest one once, instead of laying out thousands of addresses.
                 if matches!(column, Column::Target | Column::TargetIp)
@@ -293,11 +304,12 @@ fn fit_width(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> f32 {
             if !longest_ipv4.is_empty() && widest < cap {
                 widest = widest.max(text_width(ui, longest_ipv4, body.clone()));
             }
-            widest
+            return (width(widest), width(0.0).max(TEXT_MIN));
         }
         Column::Ip => {
             let cap = column.max_fit();
             let mut widest = text_width(ui, "000.000.000.000", mono.clone());
+            let minimum = width(widest);
             let mut buf = String::new();
             for addr in rows.iter().filter_map(|r| r.addr) {
                 // The monospace template already covers every IPv4 address.
@@ -311,16 +323,14 @@ fn fit_width(ui: &Ui, column: Column, rows: &[RowSnapshot]) -> f32 {
                     break;
                 }
             }
-            widest
+            return (width(widest), minimum);
         }
         _ => column
             .template()
             .map_or(0.0, |t| text_width(ui, t, mono.clone())),
     };
-    (header.max(content) + CELL_PAD)
-        .min(column.max_fit() + CELL_PAD)
-        .max(MIN_WIDTH)
-        .ceil()
+    let fixed = width(content);
+    (fixed, fixed)
 }
 
 /// Returns the columns for the keys of `ui.columns`. An unknown key is ignored. If no key
@@ -591,6 +601,7 @@ impl View {
             self.order = order;
         } else {
             self.order.clear();
+            self.order.reserve(rows.len());
             self.order.extend(
                 rows.iter()
                     .enumerate()
@@ -1209,6 +1220,9 @@ impl Table {
         self.seq_of_states = snapshot.seq;
         let at = std::time::Instant::now();
         let first = self.last_states.is_empty();
+        if first {
+            self.last_states.reserve(snapshot.rows.len());
+        }
         if self.last_states.len() > snapshot.rows.len() {
             // Hosts were removed.
             let ids: HashSet<HostId> = snapshot.rows.iter().map(|r| r.id).collect();
@@ -1234,24 +1248,11 @@ impl Table {
         if self.fit.columns == self.columns && self.fit.rows == snapshot.rows.len() {
             return;
         }
-        let widths: Vec<f32> = self
+        let (widths, mins) = self
             .columns
             .iter()
-            .map(|&column| fit_width(ui, column, &snapshot.rows))
-            .collect();
-        let mins: Vec<f32> = self
-            .columns
-            .iter()
-            .map(|&column| {
-                let header = fit_width(ui, column, &[]);
-                match column {
-                    Column::Target | Column::TargetIp | Column::Label | Column::Name => {
-                        header.max(TEXT_MIN)
-                    }
-                    _ => header,
-                }
-            })
-            .collect();
+            .map(|&column| fit_widths(ui, column, &snapshot.rows))
+            .unzip();
         let starts = std::mem::take(&mut self.fit.starts);
         self.fit = Fit {
             columns: self.columns.clone(),
@@ -2295,8 +2296,8 @@ mod tests {
                     let expected = hosts
                         .iter()
                         .map(|r| (text_width(ui, &r.target, font.clone()) + CELL_PAD).ceil())
-                        .fold(fit_width(ui, col, &[]), f32::max);
-                    assert_eq!(fit_width(ui, col, hosts), expected, "{col:?}");
+                        .fold(fit_widths(ui, col, &[]).0, f32::max);
+                    assert_eq!(fit_widths(ui, col, hosts).0, expected, "{col:?}");
                 }
             }
         });
