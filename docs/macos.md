@@ -30,6 +30,30 @@ on both runners, with two frames over 8 ms on each. These measurements depend
 on the runner. [F046](../.project/features/F046-native-macos-gui-and-cli-with-icmp-datag.md)
 also records a physical Intel Mac test and the ZIP checksum from CI.
 
+## GUI startup and redraws
+
+The GUI loads the host list before opening the window. The engine sets up
+event logging before it adds the hosts and includes them in its first
+published snapshot. Each snapshot requests one redraw. Input, dialogs and
+highlights can request additional frames. The update rates remain 1, 2 and
+4 Hz.
+
+On macOS, egui rasterizes each glyph at one horizontal pixel position per
+size. This reduces the number of glyph images it creates when the window
+opens. Font hinting, display scaling and zoom still apply. The edges of
+individual letters can look slightly different.
+
+The package check runs the GUI with 2000 labeled entries for `127.0.0.1`,
+sorted by RTT. It checks the screenshot and the first UP event for every
+host ID. Compare repeated runs of the same workload on the same machine.
+Use `snapshots` to check the update rate and `frames` to count redraws.
+`mean_ms` covers the last 120 draws, or all draws in a shorter run.
+`max_ms` and `over_8ms` include the first draw and the first table layout.
+The [frame budget](spec.md#103-performance-targets) measures elapsed time in
+`App::draw`. The logged `thread_cpu_ms` helps distinguish time spent on
+the GUI thread from time waiting. These figures exclude GPU rendering and
+the time to start the process and open the window.
+
 ## Build on a Mac
 
 Use a recent Xcode Command Line Tools installation and Rust 1.95 or later.

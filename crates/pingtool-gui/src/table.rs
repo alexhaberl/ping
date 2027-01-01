@@ -2358,6 +2358,7 @@ mod tests {
             .map(|i| row(i, &format!("sw-{i:04}.example.test")))
             .collect();
         let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, pingtool_core::model::ThemeMode::Light);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for col in [Column::Target, Column::TargetIp, Column::Ip] {
                 let font = if col == Column::Ip {
