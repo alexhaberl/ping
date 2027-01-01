@@ -560,7 +560,46 @@ pub struct View {
     pub ids: Vec<HostId>,
     built: Option<BuiltFor>,
     position: HashMap<HostId, usize>,
+    rtt_keys: Vec<u64>,
     buf: String,
+}
+
+/// Sort compact keys instead of repeatedly looking up two large snapshot rows.
+/// The engine publishes in increasing HostId order, so the low 32 bits (the
+/// row index) break ties by ID even after filtering. Fall back to the general
+/// comparator if the input does not have that order or a key would not fit.
+fn sort_rtt(
+    order: &mut [usize],
+    rows: &[RowSnapshot],
+    ascending: bool,
+    keys: &mut Vec<u64>,
+) -> bool {
+    if rows.len() > u32::MAX as usize {
+        return false;
+    }
+    keys.clear();
+    keys.reserve(order.len());
+    let mut last = None;
+    for &index in order.iter() {
+        let row = &rows[index];
+        if last.is_some_and(|id| id >= row.id) {
+            return false;
+        }
+        last = Some(row.id);
+        // Reserve the highest key for missing values in both directions.
+        let key = match row.last_rtt_us {
+            None => u32::MAX,
+            Some(u32::MAX) => return false,
+            Some(us) if ascending => us,
+            Some(us) => u32::MAX - 1 - us,
+        };
+        keys.push((u64::from(key) << 32) | index as u64);
+    }
+    keys.sort_unstable();
+    for (index, &key) in order.iter_mut().zip(keys.iter()) {
+        *index = key as u32 as usize;
+    }
+    true
 }
 
 impl View {
@@ -620,10 +659,13 @@ impl View {
                     .filter(|(_, row)| filter.matches(row, &needle, buf))
                     .map(|(index, _)| index),
             );
-            // A stable sort with the HostId as the last key: equal rows keep their position.
-            self.order.sort_by(|&a, &b| {
-                compare(&rows[a], &rows[b], sort).then(rows[a].id.cmp(&rows[b].id))
-            });
+            if sort.column != Column::Rtt
+                || !sort_rtt(&mut self.order, rows, sort.ascending, &mut self.rtt_keys)
+            {
+                self.order.sort_by(|&a, &b| {
+                    compare(&rows[a], &rows[b], sort).then(rows[a].id.cmp(&rows[b].id))
+                });
+            }
         }
         self.ids.clear();
         self.ids
@@ -899,8 +941,8 @@ pub struct Table {
     fit: Fit,
     /// A new value gives the table new start widths: the user widths and the fits.
     generation: u64,
-    /// The state of each host in the last snapshot, to find state changes.
-    last_states: HashMap<HostId, State>,
+    /// States in snapshot order, independent of the current view and sort.
+    last_states: Vec<(HostId, State)>,
     /// The hosts that changed their state, and the time of the change.
     changed_at: HashMap<HostId, std::time::Instant>,
     /// The snapshot of `last_states`.
@@ -938,7 +980,7 @@ impl Table {
             widths: BTreeMap::new(),
             fit: Fit::default(),
             generation: 0,
-            last_states: HashMap::new(),
+            last_states: Vec::new(),
             changed_at: HashMap::new(),
             seq_of_states: 0,
             seq_of_selection_check: 0,
@@ -1230,23 +1272,34 @@ impl Table {
             return;
         }
         self.seq_of_states = snapshot.seq;
+        let rows = &snapshot.rows;
+        if self.last_states.is_empty() {
+            self.last_states
+                .extend(rows.iter().map(|r| (r.id, r.state)));
+            return;
+        }
+        // Most snapshots have the same hosts. Only changes in membership or
+        // order need a lookup by ID. A new host starts with its current state.
+        if self.last_states.len() != rows.len()
+            || self
+                .last_states
+                .iter()
+                .zip(rows)
+                .any(|((id, _), row)| *id != row.id)
+        {
+            let previous: HashMap<_, _> = self.last_states.drain(..).collect();
+            self.last_states.extend(
+                rows.iter()
+                    .map(|row| (row.id, previous.get(&row.id).copied().unwrap_or(row.state))),
+            );
+        }
         let at = std::time::Instant::now();
-        let first = self.last_states.is_empty();
-        if first {
-            self.last_states.reserve(snapshot.rows.len());
-        }
-        if self.last_states.len() > snapshot.rows.len() {
-            // Hosts were removed.
-            let ids: HashSet<HostId> = snapshot.rows.iter().map(|r| r.id).collect();
-            self.last_states.retain(|id, _| ids.contains(id));
-        }
-        for row in &snapshot.rows {
-            let before = self.last_states.insert(row.id, row.state);
-            if !first
-                && let Some(before) = before
-                && semantics::highlights(before, row.state)
-            {
-                self.changed_at.insert(row.id, at);
+        for ((_, before), row) in self.last_states.iter_mut().zip(rows) {
+            if *before != row.state {
+                if semantics::highlights(*before, row.state) {
+                    self.changed_at.insert(row.id, at);
+                }
+                *before = row.state;
             }
         }
     }
@@ -1737,7 +1790,9 @@ fn sparkline(ui: &mut Ui, row: &RowSnapshot, fixed_us: u32) {
     };
     let step = rect.width() / SPARK_LEN as f32;
     let bar = (step - 1.0).max(1.0);
-    for (i, value) in row.spark.iter().enumerate().skip(SPARK_LEN - count) {
+    // Submit the bars in one paint-list access, keeping each bar's geometry.
+    let samples = row.spark.iter().enumerate().skip(SPARK_LEN - count);
+    painter.extend(samples.map(|(i, value)| {
         let left = rect.left() + i as f32 * step;
         let (height, color) = match value {
             // At least 2 points, so a small RTT is still visible. A larger RTT than a fixed
@@ -1752,8 +1807,8 @@ fn sparkline(ui: &mut Ui, row: &RowSnapshot, fixed_us: u32) {
             Pos2::new(left, rect.bottom() - height),
             Pos2::new(left + bar, rect.bottom()),
         );
-        painter.rect_filled(bar_rect, 0.0, color);
-    }
+        egui::Shape::rect_filled(bar_rect, 0.0, color)
+    }));
     response.on_hover_ui_at_pointer(|ui| {
         let pointer = ui.ctx().pointer_latest_pos().unwrap_or_default();
         let index = ((pointer.x - rect.left()) / step).floor();
@@ -1933,6 +1988,64 @@ mod tests {
             ["d", "c", "a", "b"]
         );
         assert_eq!(sorted(rows, Column::Rtt, false), ["a", "c", "d", "b"]);
+    }
+
+    #[test]
+    fn rtt_keys_match_the_comparator_with_ties_filters_and_large_ids() {
+        let mut rows: Vec<_> = (0..2000)
+            .map(|i| {
+                let mut r = row(u64::MAX - 6000 + i * 3, "host");
+                r.last_rtt_us = match i % 7 {
+                    0 => None,
+                    1 => Some(0),
+                    2 => Some(u32::MAX - 1),
+                    _ => Some((i % 13) as u32),
+                };
+                r
+            })
+            .collect();
+        let mut keys = Vec::new();
+        for ascending in [true, false] {
+            let sort = Sort {
+                column: Column::Rtt,
+                ascending,
+            };
+            for step in [1, 3] {
+                let mut order: Vec<_> = (0..rows.len()).step_by(step).collect();
+                let mut expected = order.clone();
+                expected.sort_by(|&a, &b| {
+                    compare(&rows[a], &rows[b], sort).then(rows[a].id.cmp(&rows[b].id))
+                });
+                assert!(sort_rtt(&mut order, &rows, ascending, &mut keys));
+                assert_eq!(order, expected);
+            }
+        }
+        // A failed fast path must leave the entire input order intact.
+        rows.swap(3, 5);
+        let mut order = [0, 3, 5, 6];
+        assert!(!sort_rtt(&mut order, &rows, true, &mut keys));
+        assert_eq!(order, [0, 3, 5, 6]);
+    }
+
+    #[test]
+    fn rtt_fallback_keeps_the_maximum_value_distinct_from_missing() {
+        let mut rows = vec![row(2, "b"), row(1, "a"), row(3, "c"), row(4, "d")];
+        rows[0].last_rtt_us = Some(0);
+        rows[1].last_rtt_us = Some(0);
+        rows[2].last_rtt_us = Some(u32::MAX);
+        for ordered in [false, true] {
+            if ordered {
+                rows.swap(0, 1);
+            }
+            assert_eq!(
+                sorted(rows.clone(), Column::Rtt, true),
+                ["a", "b", "c", "d"]
+            );
+            assert_eq!(
+                sorted(rows.clone(), Column::Rtt, false),
+                ["c", "a", "b", "d"]
+            );
+        }
     }
 
     #[test]
@@ -2604,6 +2717,32 @@ mod tests {
     }
 
     #[test]
+    fn highlights_follow_ids_across_reorders_and_replacements() {
+        let mut table = Table::new(&[]);
+        let mut a = row(1, "a");
+        let mut b = row(2, "b");
+        b.state = State::Down;
+        let mut c = row(3, "c");
+        c.state = State::Down;
+        table.track_changes(&snapshot(1, vec![a.clone(), b.clone()]), false);
+        table.track_changes(&snapshot(2, vec![b.clone(), a.clone()]), false);
+        assert!(table.changed_at.is_empty());
+        a.state = State::Down;
+        table.track_changes(&snapshot(3, vec![a.clone(), c.clone()]), false);
+        assert_eq!(table.changed_at.len(), 1);
+        let changed = table.changed_at[&a.id];
+        table.track_changes(&snapshot(4, vec![a.clone(), c.clone()]), false);
+        assert_eq!(table.changed_at[&a.id], changed);
+        table.changed_at.clear();
+        c.state = State::Up;
+        table.track_changes(&snapshot(5, vec![c.clone()]), true);
+        assert!(table.changed_at.is_empty());
+        table.track_changes(&snapshot(5, vec![c.clone()]), false);
+        assert_eq!(table.changed_at.len(), 1);
+        assert!(table.changed_at.contains_key(&c.id));
+    }
+
+    #[test]
     fn only_the_values_that_caused_the_state_are_emphasized() {
         let thresholds = StateSettings {
             loss_warn_pct: 5.0,
@@ -2628,6 +2767,42 @@ mod tests {
         );
         r.loss_pct = Some(0.0);
         assert!(is_zero(Column::Loss, &r) && is_zero(Column::Lost, &r));
+    }
+
+    #[test]
+    fn sparkline_keeps_history_right_aligned_and_marks_loss_and_clipping() {
+        let ctx = egui::Context::default();
+        let mut r = row(1, "test");
+        r.spark_len = 3;
+        r.spark[SPARK_LEN - 3..].copy_from_slice(&[Some(0), None, Some(250)]);
+        for dark in [false, true] {
+            ctx.set_visuals(crate::theme::visuals(dark));
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_max_size(Vec2::new(124.0, 26.0));
+                sparkline(ui, &r, 100);
+            });
+            output.textures_delta.clear();
+            let reply = crate::theme::palette(dark).spark;
+            let loss = semantics::color(State::Down, dark);
+            let bars: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == reply || r.fill == loss => {
+                        Some((r.rect.left(), r.rect.height(), r.fill))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                bars,
+                [
+                    (110.0, 2.0, reply),
+                    (114.0, 20.0, loss),
+                    (118.0, 20.0, reply)
+                ]
+            );
+        }
     }
 
     #[test]
