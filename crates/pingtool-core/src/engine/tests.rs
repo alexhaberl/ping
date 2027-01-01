@@ -1058,6 +1058,51 @@ fn shutdown_drops_engine_state_before_deferred_backend_cleanup() {
 }
 
 #[test]
+fn first_snapshot_includes_initial_hosts_and_logs_immediate_transitions() {
+    let dir = std::env::temp_dir().join(format!("pingtool-first-event-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for enabled in [false, true] {
+        let backend = FakeBackend::for_thread();
+        // The missing IPv6 socket changes the state while the host is being added.
+        backend.state.lock().unwrap().info.v6 = None;
+        let mut settings = Settings::default();
+        settings.log.csv = enabled;
+        settings.resolve.reverse = false;
+        let (published, first) = bounded(1);
+        let engine = Engine::launch(
+            backend,
+            FakeClock::new(),
+            settings,
+            vec![config(A), config("2001:db8::1")],
+            Some(dir.clone()),
+            Box::new(move || {
+                let _ = published.try_send(());
+            }),
+        )
+        .unwrap();
+        // The clock never advances to the second publish deadline.
+        first.recv_timeout(Duration::from_secs(5)).unwrap();
+        let snapshot = engine.snapshot();
+        engine.shutdown();
+        assert_eq!(snapshot.seq, 1);
+        assert_eq!(snapshot.rows.len(), 2);
+        assert_eq!(
+            transitions(&snapshot),
+            [(State::Pending, State::Unresolved)]
+        );
+        if enabled {
+            let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+            let csv = std::fs::read_to_string(file.path()).unwrap();
+            assert_eq!(csv.lines().count(), 2);
+            assert!(csv.contains(",PENDING,UNRESOLVED,"));
+        } else {
+            assert!(!dir.exists());
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn engine_thread_with_a_fake_backend() {
     let clock = FakeClock::new();
     let backend = FakeBackend::new(clock.clone());

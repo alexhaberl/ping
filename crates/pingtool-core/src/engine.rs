@@ -94,24 +94,30 @@ impl Engine {
         hosts: Vec<HostConfigWithoutId>,
         repaint: Box<dyn Fn() + Send>,
     ) -> Result<Engine, StartError> {
+        Self::start_with_event_dir(settings, hosts, None, repaint)
+    }
+
+    /// Starts with an optional event directory and all hosts in the first published snapshot.
+    /// The engine configures logging before any host can change state.
+    pub fn start_with_event_dir(
+        settings: Settings,
+        hosts: Vec<HostConfigWithoutId>,
+        event_dir: Option<PathBuf>,
+        repaint: Box<dyn Fn() + Send>,
+    ) -> Result<Engine, StartError> {
         #[cfg(target_os = "linux")]
-        {
-            let backend = crate::backend::linux::LinuxBackend::open(rand::random())?;
-            Self::start_with(backend, SystemClock, settings, hosts, repaint)
-        }
+        let backend = crate::backend::linux::LinuxBackend::open(rand::random())?;
         #[cfg(windows)]
-        {
-            let backend = crate::backend::windows::WindowsBackend::open()?;
-            Self::start_with(backend, SystemClock, settings, hosts, repaint)
-        }
+        let backend = crate::backend::windows::WindowsBackend::open()?;
         #[cfg(target_os = "macos")]
+        let backend = crate::backend::macos::MacBackend::open(rand::random())?;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
-            let backend = crate::backend::macos::MacBackend::open(rand::random())?;
-            Self::start_with(backend, SystemClock, settings, hosts, repaint)
+            Self::launch(backend, SystemClock, settings, hosts, event_dir, repaint)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
-            let _ = (settings, hosts, repaint, SystemClock);
+            let _ = (settings, hosts, event_dir, repaint, SystemClock);
             Err(StartError::Socket(
                 "this operating system has no backend".to_owned(),
             ))
@@ -126,6 +132,17 @@ impl Engine {
         hosts: Vec<HostConfigWithoutId>,
         repaint: Box<dyn Fn() + Send>,
     ) -> Result<Engine, StartError> {
+        Self::launch(backend, clock, settings, hosts, None, repaint)
+    }
+
+    fn launch<B: Backend, C: Clock>(
+        backend: B,
+        clock: C,
+        settings: Settings,
+        hosts: Vec<HostConfigWithoutId>,
+        event_dir: Option<PathBuf>,
+        repaint: Box<dyn Fn() + Send>,
+    ) -> Result<Engine, StartError> {
         let resolver = Resolver::new(
             Duration::from_secs(settings.resolve.refresh_s.into()),
             Duration::from_secs(settings.resolve.retry_s.into()),
@@ -136,7 +153,15 @@ impl Engine {
         let info = backend.info();
         let mut core = Core::new(backend, clock, resolver, settings, receiver, repaint);
         let shared = core.shared.clone();
-        core.add_hosts(hosts);
+        if event_dir.is_some() {
+            // Queue both commands before the worker can publish an empty snapshot.
+            // Directory setup and loading the hosts stay off the GUI thread.
+            // We still own the receiver in `core`.
+            let _ = commands.send(Command::SetEventDir(event_dir));
+            let _ = commands.send(Command::Add(hosts));
+        } else {
+            core.add_hosts(hosts);
+        }
         let thread = thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || {
@@ -945,6 +970,8 @@ impl<B: Backend, C: Clock> Core<B, C> {
     fn add_hosts(&mut self, configs: Vec<HostConfigWithoutId>) {
         let now = self.clock.now();
         let wall_ms = self.clock.realtime_ms();
+        self.hosts.reserve(configs.len());
+        self.order.reserve(configs.len());
         let mut batch = Vec::with_capacity(configs.len());
         for config in configs {
             if let Err(err) = config.validate() {
