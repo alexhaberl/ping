@@ -11,26 +11,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  zig:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/zig.yml
+
   package:
     name: package linux ${{ matrix.arch }}
+    needs: zig
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       matrix:
         arch: [x86_64, aarch64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.arch }}-unknown-linux-gnu, ${{ matrix.arch }}-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.arch }}
-      - uses: mlugg/setup-zig@v2
-        timeout-minutes: 5
-        # A fixed version needs no fetch of the version index, which failed in some runs.
+      - uses: actions/download-artifact@v8
         with:
-          version: 0.17.1
+          name: zig-linux-x64
+          path: ${{ runner.temp }}
+      - run: bash scripts/zig.sh install
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
@@ -48,7 +54,7 @@ jobs:
           target/${{ matrix.arch }}-unknown-linux-gnu/release/pingtool
           target/${{ matrix.arch }}-unknown-linux-musl/release/pingtool-cli
           dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.arch }}
           path: dist/*
@@ -59,7 +65,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -70,7 +76,7 @@ jobs:
         run: >-
           ./scripts/package-windows.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1))
           -BinaryDir target/x86_64-pc-windows-msvc/release -DistDir dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: package-windows-x86_64
           path: dist/*
@@ -81,9 +87,10 @@ jobs:
     needs: [package, package-windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: package-*
           merge-multiple: true
       - name: Make the release with the packages
         env:

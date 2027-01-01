@@ -785,6 +785,13 @@ To run on older distributions, build against glibc 2.28:
     cargo install cargo-zigbuild
     cargo zigbuild --release -p pingtool-gui --target x86_64-unknown-linux-gnu.2.28
 
+CI and release builds use the same x86_64 Linux host compiler for both target architectures.
+The reusable `zig.yml` workflow checks the archive cache and fetches Zig once per run on a miss.
+It tries three mirrors with time limits, then ziglang.org. It verifies the signature, signed file
+name and SHA-256 digest before sharing the archive. Each build checks the digest again before
+extraction. To upgrade Zig, update the version and checksum in `scripts/zig.sh` together using
+the [Zig download index](https://ziglang.org/download/index.json).
+
 CI check for the Linux GUI. The build fails if the output shows a library that is not on this list:
 
     ldd target/.../pingtool-gui | awk '{print $1}'

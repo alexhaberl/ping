@@ -1,0 +1,29 @@
+name: Prepare Zig
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  zig:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/zig.tar.xz
+          key: zig-linux-x64-${{ hashFiles('scripts/zig.sh') }}
+      - name: Verify the cached archive or fetch it from a mirror
+        timeout-minutes: 5
+        run: bash scripts/zig.sh fetch
+      # All cross builds use the same host compiler, even on a cold cache.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zig-linux-x64
+          path: ${{ runner.temp }}/zig.tar.xz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
