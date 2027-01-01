@@ -87,6 +87,29 @@ jobs:
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
           if-no-files-found: error
 
+  linux-package:
+    name: Install Linux package on ${{ matrix.arch }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pingtool*-${{ matrix.arch }}-unknown-linux-*
+          merge-multiple: true
+          path: binaries
+      - name: Package the GUI and CLI from the build jobs
+        run: scripts/package.sh ci ${{ matrix.arch }} binaries/pingtool binaries/pingtool-cli dist
+      - name: Install and test on Debian, Ubuntu and Fedora
+        run: sh tests/linux/run.sh dist/pingtool-ci-linux-${{ matrix.arch }}.tar.gz
+
   windows:
     name: Windows x64 build and tests
     runs-on: windows-latest
