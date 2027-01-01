@@ -83,15 +83,21 @@ def run(binary, theme, home, output):
         print(log.read_text(), file=sys.stderr)
         raise
     text = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text())
-    for line in text.splitlines():
-        if "UI frame timing" in line:
-            print(theme, line, flush=True)
+    timings = [line for line in text.splitlines() if "UI frame timing" in line]
+    for line in timings:
+        print(theme, line, flush=True)
     report = next((line for line in text.splitlines() if "pingtool stops" in line), None)
     if report is None:
         print(text, file=sys.stderr)
         raise ValueError(f"{log}: missing GUI timing report")
     print(theme, report, flush=True)
     fields = dict(re.findall(r"(\w+)=([\d.]+)", report))
+    if len(timings) != max(1, int(fields["over_8ms"])):
+        raise ValueError(f"{theme}: inconsistent number of frame timings")
+    for line in timings:
+        number = re.search(r"\bframe=(\d+)\b", line)
+        if not number or not 1 <= int(number[1]) <= int(fields["frames"]):
+            raise ValueError(f"{theme}: frame number outside the reported range")
     saved = output / f"{theme}.ppm"
     shutil.copyfile(image, saved)
     check_summary(saved, theme)

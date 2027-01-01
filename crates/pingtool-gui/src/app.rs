@@ -321,8 +321,6 @@ pub struct App {
     /// The dialog to open when the table has rows: settings, add, edit, or import. For
     /// screenshots.
     pub open_dialog: Option<String>,
-    /// Number of frames since the start. The log at the exit gives it.
-    frames: u64,
     /// Text buffer for numbers. The app uses it again in each frame.
     text: String,
     /// The host table.
@@ -444,7 +442,6 @@ impl App {
             screenshot: None,
             select_target: None,
             open_dialog: None,
-            frames: 0,
             text: String::with_capacity(256),
             table,
             focus_filter: false,
@@ -1550,10 +1547,7 @@ impl App {
                     "Frames in the last second: {}",
                     self.debug.frame_starts.len()
                 ));
-                ui.label(format!(
-                    "Frames since start: {}",
-                    ui.ctx().cumulative_frame_nr()
-                ));
+                ui.label(format!("Frames since start: {}", self.debug.count));
                 ui.label(format!("Snapshot: {}", self.snapshot.seq));
                 ui.label(format!(
                     "Since start: max {:.2} ms, {} of {} frames at or above 8 ms",
@@ -1571,7 +1565,6 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
-        self.frames = ui.ctx().cumulative_frame_nr();
     }
 
     // With glow, on_exit gets the OpenGL context.
@@ -1592,7 +1585,9 @@ impl App {
         if let Some(engine) = self.engine.take() {
             let seconds = self.started.elapsed().as_secs_f64();
             let snapshots = self.snapshot.seq;
-            let frames = self.frames;
+            // The same counter numbers the timing samples. Inside ui(), egui
+            // counts only completed frames and can run multiple passes per frame.
+            let frames = self.debug.count;
             let times = &self.debug.frame_times;
             let mean_ms =
                 (times.iter().sum::<Duration>() / times.len().max(1) as u32).as_secs_f64() * 1000.0;
@@ -2179,6 +2174,22 @@ mod tests {
             assert!(draw() > Duration::ZERO);
             assert!(receive.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn frame_timing_counts_each_draw_including_a_second_layout_pass() {
+        let ctx = egui::Context::default();
+        let mut app = App::without_engine(Settings::default());
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.draw(ui);
+            if app.debug.count == 1 {
+                ui.ctx().request_discard("repeat the first layout");
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(ctx.cumulative_frame_nr(), 1);
+        assert_eq!(app.debug.count, 2);
+        assert_eq!(app.debug.frame_times.len(), 2);
     }
 
     #[test]

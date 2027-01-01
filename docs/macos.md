@@ -46,7 +46,8 @@ Letter edges can look slightly softer on low-resolution screens.
 The package check runs the GUI with 2000 labeled entries for `127.0.0.1`,
 sorted by RTT. It checks the screenshot and the first UP event for every
 host ID. Compare repeated runs of the same workload on the same machine.
-Use `snapshots` to check the update rate and `frames` to count redraws.
+`snapshots` gives the last snapshot number seen by the GUI. `frames` counts
+calls to `App::draw`, including any extra layout passes.
 `mean_ms` covers the last 120 draws, or all draws in a shorter run.
 `max_ms` and `over_8ms` include the first draw and the first table layout.
 The [frame budget](spec.md#103-performance-targets) measures elapsed time in

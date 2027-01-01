@@ -19,6 +19,7 @@ The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - `pingtool.exe` and `pingtool-cli.exe` include the application icon for File Explorer and pinned taskbar shortcuts on Windows.
 - The GUI starts the event log before adding the initial hosts. Previously, a fast first reply could appear in the window but be missing from the CSV file.
 - The first published snapshot includes the initial hosts. An empty snapshot could previously delay the populated table by one update interval.
+- The GUI exit log counts the final draw and any extra layout passes, matching the frame numbers in the timing log.
 - The UNRESOLVED symbol uses a drawn question mark so it stays distinct in grayscale when font rendering changes.
 
 ## [0.2.3] - 2026-12-04

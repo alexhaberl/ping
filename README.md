@@ -417,7 +417,9 @@ including the first table layout. The measurement excludes GPU work.
 The output directory contains `light.ppm`, `dark.ppm` and a timing log for each theme.
 During timed GUI runs (`--quit-after`), the log reports every draw that takes
 at least 8 ms, or the slowest draw if all pass. `frame` counts calls to
-`App::draw` from 1. `wall_ms` is elapsed time and `thread_cpu_ms` is the CPU
+`App::draw` from 1. The exit log uses the same counter for `frames`,
+including the final draw and any extra layout passes.
+`wall_ms` is elapsed time and `thread_cpu_ms` is the CPU
 time of the GUI thread alone, or `unavailable` if the clock cannot be read.
 The clocks can differ in resolution. A large gap can indicate waiting or
 preemption. Only elapsed time determines whether the test passes.
