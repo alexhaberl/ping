@@ -12,5 +12,5 @@ The engine reports ICMP errors, honors TTL and DF per host, supports IPv6 comple
 
 ### Verification
 
-- [Linux network namespace tests](https://github.com/alexhaberl/ping/actions/runs/53073207066/job/164345297669) with `PINGTOOL_NETNS_STRICT=1` passed all four cases with no skips. The run included the isolated routes from [#4](https://github.com/scuq/ping/pull/4).
-- Both datagram and raw sockets reported the expected ICMP errors. The permission check returned exit status 2. Mean loss was 11.00% (required 7 to 13%) and mean RTT was 20.00 ms (required 19 to 21 ms).
+- The [Linux network namespace job](https://github.com/alexhaberl/ping/actions/runs/53075193371/job/164351759117) ran with `PINGTOOL_NETNS_STRICT=1`. All four cases passed with no skips. The fork included the route isolation from [#4](https://github.com/scuq/ping/pull/4).
+- Both datagram and raw sockets reported the expected ICMP errors. The permission check returned exit status 2. Mean loss was 10.00% (required 7 to 13%) and mean RTT was 20.00 ms (required 19 to 21 ms).
