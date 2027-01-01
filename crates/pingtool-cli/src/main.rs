@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use pingtool_core::model::HostDefaults;
+use pingtool_core::snapshot::SendDeviation;
 use pingtool_core::{
     Engine, HostConfigWithoutId, Settings, Snapshot, StartError, State, format, hostfile,
 };
@@ -397,6 +398,14 @@ fn resources() -> (f64, u64) {
     (0.0, 0)
 }
 
+fn format_send_deviation(bound: Option<SendDeviation>) -> String {
+    match bound {
+        Some(SendDeviation::AtMost(us)) => format!("<= {:.1} ms", us as f64 / 1000.0),
+        Some(SendDeviation::AtLeast(us)) => format!(">= {:.1} ms", us as f64 / 1000.0),
+        None => format::MISSING.to_owned(),
+    }
+}
+
 fn bench(args: &BenchArgs) -> u8 {
     if let Err(code) = check_range("interval", args.interval, pingtool_core::model::INTERVAL_MS) {
         return code;
@@ -474,10 +483,7 @@ fn bench(args: &BenchArgs) -> u8 {
         received as f64 / elapsed
     );
     let diag = &snapshot.diag;
-    let percentile = |p| match diag.send_dev_percentile_us(p) {
-        Some(us) => format!("<= {:.1} ms", us as f64 / 1000.0),
-        None => format::MISSING.to_owned(),
-    };
+    let percentile = |p| format_send_deviation(diag.send_dev_percentile_us(p));
     println!(
         "send time against the plan: p50 {}, p90 {}, p99 {}, max {}",
         percentile(50.0),
@@ -509,6 +515,15 @@ fn bench(args: &BenchArgs) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_deviation_bounds() {
+        use SendDeviation::{AtLeast, AtMost};
+
+        assert_eq!(format_send_deviation(None), format::MISSING);
+        assert_eq!(format_send_deviation(Some(AtMost(6300))), "<= 6.3 ms");
+        assert_eq!(format_send_deviation(Some(AtLeast(6300))), ">= 6.3 ms");
+    }
 
     #[test]
     fn json_string_escapes() {
