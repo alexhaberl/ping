@@ -108,19 +108,19 @@ fn write_ppm(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Resul
 /// degrees (clockwise from 3 o'clock) with round caps, a dot of radius 7 in the center,
 /// and a teal dot of radius 5 at (49, 15).
 fn logo_part(x: f32, y: f32) -> u8 {
-    let dist = |cx: f32, cy: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    // At 4x supersampling this runs 262,144 times before the first window.
+    // Compare squared radii and omit the open upper-right quadrant of the arc.
+    let dist2 = |cx: f32, cy: f32| (x - cx).powi(2) + (y - cy).powi(2);
     const HALF: f32 = 5.5 / 2.0;
-    if dist(49.0, 15.0) <= 5.0 {
+    if dist2(49.0, 15.0) <= 5.0 * 5.0 {
         return 2;
     }
-    if dist(32.0, 32.0) <= 7.0 || dist(56.0, 32.0) <= HALF || dist(32.0, 8.0) <= HALF {
+    let r2 = dist2(32.0, 32.0);
+    if r2 <= 7.0 * 7.0 || dist2(56.0, 32.0) <= HALF * HALF || dist2(32.0, 8.0) <= HALF * HALF {
         return 1;
     }
-    let angle = (y - 32.0).atan2(x - 32.0).to_degrees().rem_euclid(360.0);
-    if (dist(32.0, 32.0) - 24.0).abs() <= HALF && angle <= 270.0 {
-        return 1;
-    }
-    0
+    let arc = (24.0 - HALF).powi(2)..=(24.0 + HALF).powi(2);
+    u8::from((x <= 32.0 || y >= 32.0) && arc.contains(&r2))
 }
 
 /// Returns the window icon: the logo of `packaging/pingtool.svg`, 128 x 128 pixels, with
@@ -2113,6 +2113,10 @@ mod tests {
         assert_eq!(logo_part(49.0, 15.0), 2, "teal dot");
         assert_eq!(logo_part(32.0, 56.0), 1, "arc at the bottom");
         assert_eq!(logo_part(8.0, 32.0), 1, "arc at the left");
+        assert_eq!(logo_part(32.0, 5.25), 1, "outer edge at the top");
+        assert_eq!(logo_part(53.25, 32.0), 1, "inner edge at the right");
+        assert_eq!(logo_part(34.75, 8.0), 1, "round cap at the top");
+        assert_eq!(logo_part(56.0, 29.25), 1, "round cap at the right");
         assert_eq!(
             logo_part(32.0 + 17.0, 32.0 - 17.0 + 8.0),
             0,
