@@ -16,6 +16,7 @@ mod semantics;
 mod summary;
 mod table;
 mod theme;
+mod thread_time;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;

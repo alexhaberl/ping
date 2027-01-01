@@ -83,6 +83,9 @@ def run(binary, theme, home, output):
         print(log.read_text(), file=sys.stderr)
         raise
     text = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text())
+    for line in text.splitlines():
+        if "UI frame timing" in line:
+            print(theme, line, flush=True)
     report = next((line for line in text.splitlines() if "pingtool stops" in line), None)
     if report is None:
         print(text, file=sys.stderr)

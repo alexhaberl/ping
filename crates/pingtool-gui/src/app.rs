@@ -224,6 +224,28 @@ fn config_of(row: &RowSnapshot) -> HostConfigWithoutId {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct FrameTiming {
+    number: u64,
+    wall: Duration,
+    thread_cpu: Option<Duration>,
+}
+
+impl FrameTiming {
+    fn log(self) {
+        let cpu = self.thread_cpu.map_or_else(
+            || "unavailable".to_owned(),
+            |t| format!("{:.6}", t.as_secs_f64() * 1000.0),
+        );
+        tracing::info!(
+            frame = self.number,
+            wall_ms = self.wall.as_secs_f64() * 1000.0,
+            thread_cpu_ms = %cpu,
+            "UI frame timing"
+        );
+    }
+}
+
 /// Values for the debug overlay.
 #[derive(Default)]
 struct Debug {
@@ -233,9 +255,9 @@ struct Debug {
     frame_starts: VecDeque<Instant>,
     /// Number of frames since the start.
     count: u64,
-    /// The longest frame time since the start.
-    max: Duration,
-    /// Number of frames above the target of 8 ms since the start.
+    /// Keep the slowest draw even when it leaves the rolling history.
+    slowest: FrameTiming,
+    /// Number of frames that took at least 8 ms since the start.
     over_target: u64,
 }
 
@@ -243,15 +265,27 @@ struct Debug {
 const FRAME_TARGET: Duration = Duration::from_millis(8);
 
 impl Debug {
-    fn record(&mut self, start: Instant, time: Duration) {
+    fn record(
+        &mut self,
+        start: Instant,
+        time: Duration,
+        thread_cpu: Option<Duration>,
+    ) -> FrameTiming {
         if self.frame_times.len() == FRAME_HISTORY {
             self.frame_times.pop_front();
         }
         self.frame_times.push_back(time);
         self.frame_starts.push_back(start);
         self.count += 1;
-        self.max = self.max.max(time);
-        self.over_target += u64::from(time > FRAME_TARGET);
+        let frame = FrameTiming {
+            number: self.count,
+            wall: time,
+            thread_cpu,
+        };
+        if time > self.slowest.wall {
+            self.slowest = frame;
+        }
+        self.over_target += u64::from(time >= FRAME_TARGET);
         while self
             .frame_starts
             .front()
@@ -259,6 +293,7 @@ impl Debug {
         {
             self.frame_starts.pop_front();
         }
+        frame
     }
 }
 
@@ -461,6 +496,9 @@ impl App {
 
     /// Draws one frame.
     pub fn draw(&mut self, ui: &mut Ui) {
+        // Keep thread clock reads and logging outside the wall-time budget.
+        // Only timed test runs (--quit-after) need the extra samples.
+        let cpu_start = self.quit_after.and_then(|_| crate::thread_time::now());
         let start = Instant::now();
         if let Some(engine) = &self.engine {
             self.snapshot = engine.snapshot();
@@ -633,7 +671,12 @@ impl App {
                 ui.ctx().request_repaint_after(limit - elapsed);
             }
         }
-        self.debug.record(start, start.elapsed());
+        let elapsed = start.elapsed();
+        let cpu = cpu_start.and_then(|t| crate::thread_time::now()?.checked_sub(t));
+        let frame = self.debug.record(start, elapsed, cpu);
+        if self.quit_after.is_some() && elapsed >= FRAME_TARGET {
+            frame.log();
+        }
     }
 
     fn menu_bar(&mut self, ui: &mut Ui) {
@@ -1509,8 +1552,8 @@ impl App {
                 ));
                 ui.label(format!("Snapshot: {}", self.snapshot.seq));
                 ui.label(format!(
-                    "Since start: max {:.2} ms, {} of {} frames above 8 ms",
-                    self.debug.max.as_secs_f64() * 1000.0,
+                    "Since start: max {:.2} ms, {} of {} frames at or above 8 ms",
+                    self.debug.slowest.wall.as_secs_f64() * 1000.0,
                     self.debug.over_target,
                     self.debug.count
                 ));
@@ -1549,8 +1592,11 @@ impl App {
             let times = &self.debug.frame_times;
             let mean_ms =
                 (times.iter().sum::<Duration>() / times.len().max(1) as u32).as_secs_f64() * 1000.0;
-            let max_ms = self.debug.max.as_secs_f64() * 1000.0;
+            let max_ms = self.debug.slowest.wall.as_secs_f64() * 1000.0;
             let over_8ms = self.debug.over_target;
+            if self.quit_after.is_some() && over_8ms == 0 && self.debug.count > 0 {
+                self.debug.slowest.log();
+            }
             tracing::info!(
                 seconds,
                 snapshots,
@@ -2094,10 +2140,28 @@ mod tests {
             debug.record(
                 start + Duration::from_millis(i * 10),
                 Duration::from_micros(i),
+                None,
             );
         }
         assert_eq!(debug.frame_times.len(), FRAME_HISTORY);
         assert_eq!(debug.frame_starts.len(), 101);
+    }
+
+    #[test]
+    fn frame_budget_uses_wall_time_and_keeps_the_matching_cpu_sample() {
+        let mut debug = Debug::default();
+        let start = Instant::now();
+        let cpu = Duration::from_millis(1);
+        debug.record(start, FRAME_TARGET, None);
+        assert_eq!(debug.over_target, 1);
+        debug.record(start, Duration::from_millis(10), Some(cpu));
+        for _ in 0..FRAME_HISTORY {
+            debug.record(start, Duration::from_millis(2), None);
+        }
+        assert_eq!(debug.over_target, 2);
+        assert_eq!(debug.slowest.number, 2);
+        assert_eq!(debug.slowest.wall, Duration::from_millis(10));
+        assert_eq!(debug.slowest.thread_cpu, Some(cpu));
     }
 
     #[test]

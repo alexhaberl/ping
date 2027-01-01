@@ -415,6 +415,12 @@ for 20 seconds, checks that the event log shows all 2,000 hosts as `UP` and chec
 the seven summary symbols in grayscale. Each UI frame must take less than 8 ms,
 including the first table layout. The measurement excludes GPU work.
 The output directory contains `light.ppm`, `dark.ppm` and a timing log for each theme.
+During timed GUI runs (`--quit-after`), the log reports every draw that takes
+at least 8 ms, or the slowest draw if all pass. `frame` counts calls to
+`App::draw` from 1. `wall_ms` is elapsed time and `thread_cpu_ms` is the CPU
+time of the GUI thread alone, or `unavailable` if the clock cannot be read.
+The clocks can differ in resolution. A large gap can indicate waiting or
+preemption. Only elapsed time determines whether the test passes.
 
 On Linux, build the debug CLI and run the network namespace tests:
 

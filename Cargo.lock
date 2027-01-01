@@ -2141,10 +2141,12 @@ dependencies = [
  "egui_extras",
  "egui_plot",
  "embed-resource",
+ "libc",
  "pingtool-core",
  "rfd",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
